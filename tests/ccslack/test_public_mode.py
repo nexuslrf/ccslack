@@ -60,7 +60,10 @@ def test_parse_user_ids_mentions_and_bare():
     assert _parse_user_ids(["W123ABC"]) == ["W123ABC"]
     assert _parse_user_ids(["notauser"]) == []
     # de-dups, preserves order
-    assert _parse_user_ids(["U1ABCDE", "<@U1ABCDE>", "U2ABCDE"]) == ["U1ABCDE", "U2ABCDE"]
+    assert _parse_user_ids(["U1ABCDE", "<@U1ABCDE>", "U2ABCDE"]) == [
+        "U1ABCDE",
+        "U2ABCDE",
+    ]
 
 
 # --- /ccslack adduser ------------------------------------------------------
@@ -151,9 +154,7 @@ async def test_here_binds_current_channel(monkeypatch, tmp_path):
         return "@77"
 
     monkeypatch.setattr(meta, "_SUPPORTED_PROVIDERS", {"claude", "codex", "shell"})
-    monkeypatch.setattr(
-        "ccslack.handlers.recovery.restore_in_channel", _fake_restore
-    )
+    monkeypatch.setattr("ccslack.handlers.recovery.restore_in_channel", _fake_restore)
     client = FakeSlackClient()
 
     await _handle_here(client, "CHUMAN", "UADMIN", [str(tmp_path), "codex"])

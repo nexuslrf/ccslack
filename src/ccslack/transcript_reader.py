@@ -48,7 +48,7 @@ def _resolve_provider_for_file(window_id: str, file_path: Path) -> Any:
         from .window_state_store import window_store
 
         state_store = window_store.window_states.get(window_id)
-    except ImportError:
+    except (ImportError, RuntimeError):
         pass
     provider = get_provider_for_window(
         window_id, provider_name=state_store.provider_name if state_store else None
@@ -252,8 +252,7 @@ class TranscriptReader:
                             # Next line starts a new JSON object — the
                             # current line is permanently corrupted, not partial.
                             logger.warning(
-                                "Corrupted line in session %s at offset %d, "
-                                "skipping",
+                                "Corrupted line in session %s at offset %d, skipping",
                                 session.session_id,
                                 session.last_byte_offset,
                             )

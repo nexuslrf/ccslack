@@ -50,9 +50,7 @@ def test_table_inside_code_fence_is_skipped():
 
 def test_detects_multiple_tables():
     text = (
-        "| a | b |\n| - | - |\n| 1 | 2 |\n\n"
-        "intro\n\n"
-        "| x | y |\n| - | - |\n| 9 | 8 |\n"
+        "| a | b |\n| - | - |\n| 1 | 2 |\n\nintro\n\n| x | y |\n| - | - |\n| 9 | 8 |\n"
     )
     assert len(find_table_blocks(text)) == 2
 
@@ -71,9 +69,7 @@ async def test_render_tables_png_produces_png(monkeypatch):
         captured["text"] = text
         return b"\x89PNG\r\n\x1a\nFAKE"
 
-    monkeypatch.setattr(
-        "ccslack.screenshot.text_to_image", _fake_text_to_image
-    )
+    monkeypatch.setattr("ccslack.screenshot.text_to_image", _fake_text_to_image)
 
     png = await render_tables_png(find_table_blocks(_TABLE))
     assert png == b"\x89PNG\r\n\x1a\nFAKE"
@@ -125,12 +121,7 @@ def test_offer_remembers_blocks_under_token(monkeypatch):
 def test_markdown_to_table_block_basic():
     from ccslack.handlers.table_render import markdown_to_table_block
 
-    block = (
-        "| Name | Score |\n"
-        "|:-----|------:|\n"
-        "| alice | 42 |\n"
-        "| bob | 7 |"
-    )
+    block = "| Name | Score |\n|:-----|------:|\n| alice | 42 |\n| bob | 7 |"
     table = markdown_to_table_block(block)
     assert table is not None
     assert table["type"] == "table"
@@ -144,11 +135,7 @@ def test_markdown_to_table_block_basic():
 def test_markdown_to_table_block_aligns():
     from ccslack.handlers.table_render import markdown_to_table_block
 
-    block = (
-        "| a | b | c |\n"
-        "|:--|:-:|--:|\n"
-        "| 1 | 2 | 3 |"
-    )
+    block = "| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 |"
     table = markdown_to_table_block(block)
     assert table["column_settings"] == [
         {"align": "left"},
@@ -195,13 +182,7 @@ def test_markdown_to_table_block_char_limit():
 def test_split_single_table_in_place():
     from ccslack.handlers.table_render import split_into_table_messages
 
-    text = (
-        "Here is the summary:\n\n"
-        "| a | b |\n"
-        "|---|---|\n"
-        "| 1 | 2 |\n"
-        "\nThat's all."
-    )
+    text = "Here is the summary:\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nThat's all."
     msgs = split_into_table_messages(text)
     assert msgs is not None
     # One message: pre-text section + table block. Trailing text is its own msg.
@@ -279,11 +260,7 @@ def test_table_cell_strips_markdown_artifacts():
 def test_table_with_empty_header_cell_renders():
     from ccslack.handlers.table_render import markdown_to_table_block
 
-    block = (
-        "| | sweep | datamix |\n"
-        "|---|---:|---:|\n"
-        "| quality `n` | 1044 | 1500 |"
-    )
+    block = "| | sweep | datamix |\n|---|---:|---:|\n| quality `n` | 1044 | 1500 |"
     table = markdown_to_table_block(block)
     assert table is not None
     # The empty header cell became a single space, not "".

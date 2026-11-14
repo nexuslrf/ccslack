@@ -59,6 +59,7 @@ def _cap_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     )
     return kept
 
+
 _last_sent: dict[str, float] = {}
 
 

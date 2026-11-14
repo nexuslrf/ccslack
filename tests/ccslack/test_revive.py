@@ -33,9 +33,7 @@ def _stub_restore(monkeypatch):
     monkeypatch.setattr(
         "ccslack.handlers.recovery.recover_channel_context", _fake_recover
     )
-    monkeypatch.setattr(
-        "ccslack.handlers.recovery.restore_in_channel", _fake_restore
-    )
+    monkeypatch.setattr("ccslack.handlers.recovery.restore_in_channel", _fake_restore)
     return calls
 
 

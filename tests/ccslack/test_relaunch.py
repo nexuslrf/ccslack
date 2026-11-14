@@ -33,9 +33,7 @@ def _live_window(monkeypatch):
     async def _live(_wid):
         return object()
 
-    monkeypatch.setattr(
-        "ccslack.handlers.meta.tmux_manager.find_window_by_id", _live
-    )
+    monkeypatch.setattr("ccslack.handlers.meta.tmux_manager.find_window_by_id", _live)
 
 
 def test_relaunch_cmd_continue_appends_custom_args():
@@ -49,7 +47,9 @@ def test_relaunch_cmd_fresh_omits_continue():
 
 
 def test_relaunch_cmd_quotes_multiword_and_neutralizes_injection():
-    cmd = _relaunch_cmd("claude", "", ["--append-system-prompt", "be terse"], fresh=True)
+    cmd = _relaunch_cmd(
+        "claude", "", ["--append-system-prompt", "be terse"], fresh=True
+    )
     assert cmd == "claude --append-system-prompt 'be terse'"
     injected = _relaunch_cmd("claude", "", ["; rm -rf /"], fresh=True)
     assert injected == "claude '; rm -rf /'"
@@ -102,9 +102,7 @@ async def test_relaunch_rejects_dead_window(monkeypatch):
     async def _dead(_wid):
         return None
 
-    monkeypatch.setattr(
-        "ccslack.handlers.meta.tmux_manager.find_window_by_id", _dead
-    )
+    monkeypatch.setattr("ccslack.handlers.meta.tmux_manager.find_window_by_id", _dead)
     client = FakeSlackClient()
 
     await _handle_relaunch(client, "C0R3", "U1", ["--model", "opus"])

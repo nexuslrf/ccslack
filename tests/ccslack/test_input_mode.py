@@ -78,7 +78,9 @@ async def test_manual_command_sets_and_toggles():
 async def test_manual_command_rejects_unbound():
     client = FakeSlackClient()
     await _handle_manual(client, "C0NOPE", "U1", ["on"])
-    assert "bound session channel" in client.last_call("chat_postEphemeral").kwargs["text"]
+    assert (
+        "bound session channel" in client.last_call("chat_postEphemeral").kwargs["text"]
+    )
 
 
 @pytest.mark.asyncio
@@ -236,9 +238,7 @@ def _msg_payload(text_: str) -> dict:
         },
         "event_id": "Ev1",
         "event_time": 1,
-        "authorizations": [
-            {"team_id": "T1", "user_id": "U0BOT", "is_bot": True}
-        ],
+        "authorizations": [{"team_id": "T1", "user_id": "U0BOT", "is_bot": True}],
     }
 
 

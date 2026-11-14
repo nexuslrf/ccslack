@@ -83,6 +83,7 @@ def test_notification_filter_blocks_idle_reminder():
             return {"ts": "1"}
 
     import ccslack.thread_router as tr
+
     tr.thread_router.bind_channel("C3", "@3", window_name="t")
     coord._auto_toolbar.pop("@3", None)
 
@@ -108,6 +109,7 @@ def test_notification_filter_seeds_permission():
             return {"ts": "1"}
 
     import ccslack.thread_router as tr
+
     tr.thread_router.bind_channel("C4", "@4", window_name="t")
     coord._auto_toolbar.pop("@4", None)
 

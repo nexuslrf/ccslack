@@ -48,7 +48,7 @@ async def test_safe_post_records_blocks_and_fallback():
 async def test_safe_post_splits_long_text_into_multiple_messages(_no_rate_limit):
     client = FakeSlackClient()
     client.returns["chat_postMessage"] = {"ok": True, "ts": "1700.1"}
-    long = ("paragraph line.\n" * 3000)  # ~48k chars, > MAX_POST_CHARS
+    long = "paragraph line.\n" * 3000  # ~48k chars, > MAX_POST_CHARS
     assert len(long) > MAX_POST_CHARS
 
     ts = await safe_post(client, channel="C1", text=long)
@@ -73,7 +73,9 @@ async def test_safe_post_explicit_blocks_never_split(_no_rate_limit):
     client.returns["chat_postMessage"] = {"ok": True, "ts": "1700.3"}
     blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "hi"}}]
 
-    await safe_post(client, channel="C1", text="x" * (MAX_POST_CHARS + 5), blocks=blocks)
+    await safe_post(
+        client, channel="C1", text="x" * (MAX_POST_CHARS + 5), blocks=blocks
+    )
 
     assert client.call_count("chat_postMessage") == 1
 

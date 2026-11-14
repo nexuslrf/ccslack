@@ -58,7 +58,12 @@ def run() -> None:
 
 
 @cli.command()
-@click.option("--host", "host_name", default=None, help="This router host's name (default CCSLACK_HOST/hostname).")
+@click.option(
+    "--host",
+    "host_name",
+    default=None,
+    help="This router host's name (default CCSLACK_HOST/hostname).",
+)
 def router(host_name: str | None) -> None:
     """Run as the multi-host router: the single Socket Mode intake + dispatcher.
 
@@ -118,8 +123,18 @@ def router(host_name: str | None) -> None:
 
 
 @cli.command()
-@click.option("--port", type=int, default=None, help="Localhost link port (default CCSLACK_LINK_PORT/8765).")
-@click.option("--host", "host_name", default=None, help="Host name reported to the router (default CCSLACK_HOST/hostname).")
+@click.option(
+    "--port",
+    type=int,
+    default=None,
+    help="Localhost link port (default CCSLACK_LINK_PORT/8765).",
+)
+@click.option(
+    "--host",
+    "host_name",
+    default=None,
+    help="Host name reported to the router (default CCSLACK_HOST/hostname).",
+)
 def worker(port: int | None, host_name: str | None) -> None:
     """Run as a multi-host worker: drive local tmux, receive events from a router.
 

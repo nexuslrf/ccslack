@@ -477,13 +477,18 @@ async def _purge_scan_history_windowed(
             messages = (result.get("messages") or []) if result else []
             for msg in messages:
                 deleted += await _delete_if_in_window(
-                    client, channel_id, msg, bot_id, preserved,
-                    min_age=min_age, max_age=max_age,
+                    client,
+                    channel_id,
+                    msg,
+                    bot_id,
+                    preserved,
+                    min_age=min_age,
+                    max_age=max_age,
                 )
             if result and result.get("has_more"):
-                cursor = (
-                    (result.get("response_metadata") or {}).get("next_cursor") or None
-                )
+                cursor = (result.get("response_metadata") or {}).get(
+                    "next_cursor"
+                ) or None
             else:
                 cursor = None
         except SlackApiError:

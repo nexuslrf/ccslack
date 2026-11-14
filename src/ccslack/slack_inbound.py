@@ -62,9 +62,7 @@ def decode_slack_text(text: str) -> str:
     if not text:
         return text
     unwrapped = _SPAN_RE.sub(lambda m: _decode_span(m.group(1)), text)
-    return (
-        unwrapped.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-    )
+    return unwrapped.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
 
 __all__ = ["decode_slack_text"]

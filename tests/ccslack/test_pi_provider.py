@@ -289,15 +289,11 @@ def test_discover_transcript_min_mtime_excludes_old(tmp_path, monkeypatch):
     assert event.session_id == "01a-new"
     # With min_mtime set to 30s ago: skips the old one, still finds the new one
     floor = _time.time() - 30
-    event2 = PiProvider().discover_transcript(
-        str(proj), "ccslack:@2", min_mtime=floor
-    )
+    event2 = PiProvider().discover_transcript(str(proj), "ccslack:@2", min_mtime=floor)
     assert event2 is not None
     assert event2.session_id == "01a-new"
     # With min_mtime set to 0 (no floor): finds the newest
-    event3 = PiProvider().discover_transcript(
-        str(proj), "ccslack:@3", min_mtime=0.0
-    )
+    event3 = PiProvider().discover_transcript(str(proj), "ccslack:@3", min_mtime=0.0)
     assert event3 is not None
     assert event3.session_id == "01a-new"
 

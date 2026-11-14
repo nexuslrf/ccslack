@@ -141,7 +141,7 @@ _QUOTE_LINE_RE = re.compile(r"^\s*>[ \t]?(.*)$", re.MULTILINE)
 # Inline markdown tokens → styled rich_text elements: *bold*, _italic_,
 # `code`, ~strike~ (after ** flattening).
 _INLINE_MD_RE = re.compile(
-    r"(\[[^\]\n]+\]\([^)\s]+\)"      # [label](url)
+    r"(\[[^\]\n]+\]\([^)\s]+\)"  # [label](url)
     r"|<https?://[^>\s|\n]+\|[^<>\n]+>"  # <url|label> (mrkdwn form)
     r"|\*[^*\n]+\*|_[^_\n]+_|`[^`\n]+`|~[^~\n]+~)"
 )
@@ -410,9 +410,7 @@ def _quote_blocks(quote_text: str) -> list[dict[str, Any]]:
         return []
     if len(stripped) <= SECTION_TEXT_LIMIT:
         return [_quote_block(stripped)]
-    return [
-        _quote_block(chunk) for chunk in _chunk(stripped, SECTION_TEXT_LIMIT)
-    ]
+    return [_quote_block(chunk) for chunk in _chunk(stripped, SECTION_TEXT_LIMIT)]
 
 
 def _section_blocks(text: str) -> list[dict[str, Any]]:
@@ -431,8 +429,7 @@ def _section_blocks(text: str) -> list[dict[str, Any]]:
             blocks.extend(_list_blocks(segment))
         elif segment.strip():
             blocks.extend(
-                _mrkdwn_section(c)
-                for c in _chunk(segment.strip(), SECTION_TEXT_LIMIT)
+                _mrkdwn_section(c) for c in _chunk(segment.strip(), SECTION_TEXT_LIMIT)
             )
     return blocks
 
@@ -445,7 +442,11 @@ def _code_blocks(code: str) -> list[dict[str, Any]]:
 def _mrkdwn_section(text: str) -> dict[str, Any]:
     """Build a single ``section`` block. Input is expected pre-chunked; a hard
     cap guards against Slack's 3000-char limit as a last resort."""
-    body = text if len(text) <= SECTION_TEXT_LIMIT else text[: SECTION_TEXT_LIMIT - 1] + "…"
+    body = (
+        text
+        if len(text) <= SECTION_TEXT_LIMIT
+        else text[: SECTION_TEXT_LIMIT - 1] + "…"
+    )
     return {
         "type": "section",
         "text": {"type": "mrkdwn", "text": body},

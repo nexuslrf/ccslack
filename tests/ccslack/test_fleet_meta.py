@@ -49,7 +49,9 @@ async def test_new_host_matching_local_proceeds(monkeypatch, tmp_path):
 
     # --host == this host: strips the flag and proceeds (tmux create then fails
     # in-test, but we got past the host gate and into spawning).
-    await _handle_new(client, "C0META", "U1", [str(tmp_path), "shell", "--host", "gpu1"])
+    await _handle_new(
+        client, "C0META", "U1", [str(tmp_path), "shell", "--host", "gpu1"]
+    )
 
     assert spawned.get("work_dir") == str(tmp_path)
 
@@ -76,7 +78,10 @@ async def test_fleet_not_a_router(monkeypatch):
     fleet_state.reset()
     client = FakeSlackClient()
     await _handle_fleet(client, "C0META", "U1")
-    assert "not a multi-host router" in client.last_call("chat_postEphemeral").kwargs["text"]
+    assert (
+        "not a multi-host router"
+        in client.last_call("chat_postEphemeral").kwargs["text"]
+    )
 
 
 @pytest.mark.asyncio

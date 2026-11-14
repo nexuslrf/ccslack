@@ -63,7 +63,11 @@ def build_prompt_blocks(
                 "text": f":lock: *SSH auth needed* — host `{host}`\n```{text}```",
             },
         },
-        {"type": "actions", "block_id": f"ccslack_ssh_actions:{host}", "elements": elements},
+        {
+            "type": "actions",
+            "block_id": f"ccslack_ssh_actions:{host}",
+            "elements": elements,
+        },
     ]
 
 
@@ -102,7 +106,9 @@ def _passcode_view(host: str, channel_id: str, message_ts: str) -> dict[str, Any
     }
 
 
-async def _deliver(client, channel_id: str, message_ts: str, host: str, answer: str, shown: str) -> None:  # noqa: ANN001
+async def _deliver(
+    client, channel_id: str, message_ts: str, host: str, answer: str, shown: str
+) -> None:  # noqa: ANN001
     """Write *answer* to the tunnel and collapse the prompt message."""
     from .. import ssh_auth
 
@@ -114,7 +120,9 @@ async def _deliver(client, channel_id: str, message_ts: str, host: str, answer: 
     )
     if message_ts and channel_id:
         with contextlib.suppress(SlackApiError):
-            await client.chat_update(channel=channel_id, ts=message_ts, text=note, blocks=[])
+            await client.chat_update(
+                channel=channel_id, ts=message_ts, text=note, blocks=[]
+            )
 
 
 def _authorized(body: dict[str, Any]) -> bool:
@@ -156,7 +164,9 @@ async def _handle_passcode_open(body: dict[str, Any], client) -> None:  # noqa: 
         )
 
 
-async def _handle_passcode_submit(body: dict[str, Any], view: dict[str, Any], client) -> None:  # noqa: ANN001
+async def _handle_passcode_submit(
+    body: dict[str, Any], view: dict[str, Any], client
+) -> None:  # noqa: ANN001
     if not _authorized(body):
         return
     host, _, rest = view.get("private_metadata", "").partition("|")

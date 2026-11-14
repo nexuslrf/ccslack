@@ -82,8 +82,12 @@ def test_persisted_shown_round_trips_as_full():
 async def test_calls_skips_result_keeps_call(monkeypatch):
     _bind("C1", "@1")
     session_manager.set_tool_call_visibility("@1", "calls")
-    assert await _suppressed("@1", _tool("tool_use"), monkeypatch) is False  # call posts
-    assert await _suppressed("@1", _tool("tool_result"), monkeypatch) is True  # result dropped
+    assert (
+        await _suppressed("@1", _tool("tool_use"), monkeypatch) is False
+    )  # call posts
+    assert (
+        await _suppressed("@1", _tool("tool_result"), monkeypatch) is True
+    )  # result dropped
 
 
 @pytest.mark.asyncio
@@ -118,7 +122,9 @@ async def test_command_sets_calls():
     client = FakeSlackClient()
     await _handle_toolcalls(client, "C1", "U1", ["calls"])
     assert window_store.get_tool_call_visibility("@1") == "calls"
-    assert "exec result skipped" in client.last_call("chat_postEphemeral").kwargs["text"]
+    assert (
+        "exec result skipped" in client.last_call("chat_postEphemeral").kwargs["text"]
+    )
 
 
 @pytest.mark.asyncio

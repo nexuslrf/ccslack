@@ -62,6 +62,7 @@ def _collapse_recurring_user_prompt(session_id: str, text: str) -> str | None:
         "text is identical to the earlier echo above._"
     )
 
+
 # Per-session tool_use_id → (channel_id, slack_ts, decorated_tool_use_text).
 # Populated when we post a ``tool_use`` message; consumed when the matching
 # ``tool_result`` arrives. We rewrite the original message in place by
@@ -271,7 +272,6 @@ async def _route_to_channel(
     from ..status import update_status
     from . import turn_threads
 
-
     # A fresh user message closes the previous turn's tool thread (if any)
     # so the new exchange starts with a clean parent.
     if msg.role == "user":
@@ -338,16 +338,16 @@ async def _route_to_channel(
     # messages (the workflow thread — thinking already excluded by content
     # type; codex commentary is "text" but posts into the thread) keep the
     # plain-text path: threads don't need heavy table processing.
-    if (
-        msg.role != "user"
-        and msg.content_type == "text"
-        and msg.phase != "commentary"
-    ):
+    if msg.role != "user" and msg.content_type == "text" and msg.phase != "commentary":
         from ..table_render import split_into_table_messages
 
         inline_tables = split_into_table_messages(decorated)
     await _post_or_pair(
-        client, channel_id, msg, decorated, thread_ts=thread_ts,
+        client,
+        channel_id,
+        msg,
+        decorated,
+        thread_ts=thread_ts,
         inline_tables=inline_tables,
     )
 
@@ -362,7 +362,9 @@ async def _route_to_channel(
     ):
         from ..table_render import maybe_offer_table_render
 
-        await _safe_offer(maybe_offer_table_render, "table render", client, channel_id, text)
+        await _safe_offer(
+            maybe_offer_table_render, "table render", client, channel_id, text
+        )
 
     # Offer a "Show files" button when a final answer names real project files.
     # Skip pre-tool-call narration (commentary) — only the answer is scanned.
@@ -374,7 +376,7 @@ async def _route_to_channel(
     # No-hooks turn-end signal: the agent's final answer closes the thread.
     # The Stop hook also calls end_turn (idempotent), so this is just a
     # backstop for providers / setups without hooks.
-    if msg.content_type == "text" and msg.phase == "final_answer":
+    if msg.role != "user" and msg.content_type == "text" and msg.phase != "commentary":
         await turn_threads.end_turn(client, channel_id)
 
     # Flip status to "active" whenever the agent is producing output. The Stop

@@ -953,9 +953,7 @@ class CodexProvider(JsonlProvider):
                 return str(fpath)
         return None
 
-    def discover_session_for_pane(
-        self, cwd: str, tty: str
-    ) -> SessionStartEvent | None:
+    def discover_session_for_pane(self, cwd: str, tty: str) -> SessionStartEvent | None:
         """Attribute a session to the codex process running on *tty*.
 
         Codex doesn't expose its session id via cmdline, so we match the
@@ -987,9 +985,7 @@ class CodexProvider(JsonlProvider):
             window_key="",
         )
 
-    def list_sessions_for_cwd(
-        self, cwd: str, limit: int = 6
-    ) -> list[SessionCandidate]:
+    def list_sessions_for_cwd(self, cwd: str, limit: int = 6) -> list[SessionCandidate]:
         """List recent primary codex sessions for *cwd* (attach picker)."""
         sessions_dir = Path.home() / ".codex" / "sessions"
         if not sessions_dir.is_dir():

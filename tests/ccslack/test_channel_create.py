@@ -55,7 +55,11 @@ async def test_create_unique_walks_past_taken_names():
     channel_id, err = await _create_unique_channel(bolt, "ccslack-vrender", "@9")
     assert channel_id == "C_ccslack-vrender-2"
     assert err == ""
-    assert bolt.attempts == ["ccslack-vrender", "ccslack-vrender-9", "ccslack-vrender-2"]
+    assert bolt.attempts == [
+        "ccslack-vrender",
+        "ccslack-vrender-9",
+        "ccslack-vrender-2",
+    ]
 
 
 @pytest.mark.asyncio

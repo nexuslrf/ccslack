@@ -37,9 +37,7 @@ def test_to_blocks_long_text_chunks_without_truncation():
     body = "x" * 10000
     blocks, _ = to_blocks(body)
     assert len(blocks) > 1
-    joined = "".join(
-        b["text"]["text"] for b in blocks if b["type"] == "section"
-    )
+    joined = "".join(b["text"]["text"] for b in blocks if b["type"] == "section")
     assert joined == body  # content preserved exactly
     assert all(len(b["text"]["text"]) <= 3000 for b in blocks if b["type"] == "section")
 
@@ -49,11 +47,7 @@ def test_to_blocks_long_code_chunks_without_truncation():
     blocks, _ = to_blocks(f"```\n{code}\n```")
     rich = [b for b in blocks if b["type"] == "rich_text"]
     assert len(rich) > 1
-    joined = "".join(
-        el["elements"][0]["text"]
-        for b in rich
-        for el in b["elements"]
-    )
+    joined = "".join(el["elements"][0]["text"] for b in rich for el in b["elements"])
     assert joined.count("C") == 7000  # every code char preserved, none truncated
     assert "…" not in joined
 
@@ -146,8 +140,7 @@ async def test_inline_table_routes_end_to_end(monkeypatch):
     assert posted, "no message posted"
     # The table message must carry a native table block.
     assert any(
-        any(b.get("type") == "table" for b in (kw.get("blocks") or []))
-        for kw in posted
+        any(b.get("type") == "table" for b in (kw.get("blocks") or [])) for kw in posted
     )
 
 
@@ -204,7 +197,9 @@ def test_bullet_list_becomes_rich_text_list():
     assert lists
     el = lists[0]["elements"][0]
     assert el["type"] == "rich_text_list"
-    assert el["style"] == "bullet"  # flat string — the nested object is rejected by the API
+    assert (
+        el["style"] == "bullet"
+    )  # flat string — the nested object is rejected by the API
     assert el["elements"][0]["elements"][0]["text"] == "one"
 
 
@@ -310,7 +305,9 @@ def test_tilde_in_list_item_protected():
     joined = "".join(texts)
     assert "~" not in joined
     assert "∼10%" in joined
-    assert not any(e.get("style", {}).get("strike") for e in els["elements"][0]["elements"])
+    assert not any(
+        e.get("style", {}).get("strike") for e in els["elements"][0]["elements"]
+    )
 
 
 def test_markdown_link_in_list_becomes_link_element():

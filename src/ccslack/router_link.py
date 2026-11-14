@@ -131,16 +131,22 @@ class SshTunnel:
             "ssh",
             "-N",
             "-T",
-            "-o", "ServerAliveInterval=15",
-            "-o", "ServerAliveCountMax=3",
-            "-o", "ExitOnForwardFailure=yes",
-            "-L", f"{self.local_port}:127.0.0.1:{self.remote_port}",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-L",
+            f"{self.local_port}:127.0.0.1:{self.remote_port}",
             self.ssh_target,
         ]
 
     async def start(self) -> None:
         self._stopping = False
-        self._task = asyncio.create_task(self._supervise(), name=f"ssh-{self.ssh_target}")
+        self._task = asyncio.create_task(
+            self._supervise(), name=f"ssh-{self.ssh_target}"
+        )
 
     async def stop(self) -> None:
         self._stopping = True
@@ -186,7 +192,9 @@ class SshTunnel:
             ):
                 last_fired = buf
                 fired_any = True
-                logger.info("ssh[%s]: auth prompt detected → posting to Slack", self.host)
+                logger.info(
+                    "ssh[%s]: auth prompt detected → posting to Slack", self.host
+                )
                 if self._on_prompt is not None:
                     await self._on_prompt(
                         self.host, buf.strip(), ssh_auth.parse_options(buf)
@@ -230,7 +238,9 @@ class SshTunnel:
         backoff = _BACKOFF_START
         while not self._stopping:
             cmd = self.build_command()
-            logger.info("ssh tunnel up: %s (local :%d)", self.ssh_target, self.local_port)
+            logger.info(
+                "ssh tunnel up: %s (local :%d)", self.ssh_target, self.local_port
+            )
             try:
                 if self._interactive():
                     # PTY-bridge interactive auth (Duo/2FA) to Slack.
@@ -316,7 +326,9 @@ class WorkerLink:
             return []
         self._req_seq += 1
         req_id = self._req_seq
-        future: asyncio.Future[list[dict[str, Any]]] = asyncio.get_event_loop().create_future()
+        future: asyncio.Future[list[dict[str, Any]]] = (
+            asyncio.get_event_loop().create_future()
+        )
         self._pending[req_id] = future
         try:
             await link.write_msg(writer, {"t": link.SESSIONS_REQ, "id": req_id})

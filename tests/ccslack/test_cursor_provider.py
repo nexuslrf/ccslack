@@ -26,7 +26,10 @@ def _make_store(path: Path, messages: list) -> None:
 
 _CONVERSATION = [
     {"role": "system", "content": "you are cursor"},
-    {"role": "user", "content": [{"type": "text", "text": "<user_query>hi</user_query>"}]},
+    {
+        "role": "user",
+        "content": [{"type": "text", "text": "<user_query>hi</user_query>"}],
+    },
     {
         "role": "assistant",
         "content": [
@@ -189,9 +192,150 @@ def test_discover_transcript_respects_max_age(tmp_path, monkeypatch):
 
 
 def test_detection_from_command_and_path():
-    assert detect_provider_from_command("/home/u/.local/bin/cursor-agent -p") == "cursor"
+    assert (
+        detect_provider_from_command("/home/u/.local/bin/cursor-agent -p") == "cursor"
+    )
     assert detect_provider_from_command("cursor-agent") == "cursor"
     assert (
         detect_provider_from_transcript_path("/home/u/.cursor/chats/a/b/store.db-wal")
         == "cursor"
     )
+
+
+def test_discover_transcript_respects_exclude_and_min_mtime(tmp_path, monkeypatch):
+    chats_root = tmp_path / "chats"
+    monkeypatch.setattr(cursor_mod, "_cursor_chats_root", lambda: chats_root)
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    p_hash = cursor_mod.project_hash(str(cwd))
+
+    import time
+
+    now = time.time()
+    dir1 = chats_root / p_hash / "agent-1"
+    dir1.mkdir(parents=True)
+    _make_store(dir1 / "store.db", _CONVERSATION)
+    os.utime(dir1 / "store.db", (now - 50.0, now - 50.0))
+
+    dir2 = chats_root / p_hash / "agent-2"
+    dir2.mkdir(parents=True)
+    _make_store(dir2 / "store.db", _CONVERSATION)
+    os.utime(dir2 / "store.db", (now - 10.0, now - 10.0))
+
+    p = CursorProvider()
+    # Without filters, picks newest (agent-2)
+    ev = p.discover_transcript(str(cwd), "w1")
+    assert ev is not None and ev.session_id == "agent-2"
+
+    # Excluding agent-2 picks agent-1
+    ev = p.discover_transcript(str(cwd), "w1", exclude=frozenset({"agent-2"}))
+    assert ev is not None and ev.session_id == "agent-1"
+
+    # min_mtime > (now - 30.0) skips agent-1
+    ev = p.discover_transcript(
+        str(cwd), "w1", exclude=frozenset({"agent-2"}), min_mtime=now - 30.0
+    )
+    assert ev is None
+
+
+def test_resolve_session_transcript(tmp_path, monkeypatch):
+    chats_root = tmp_path / "chats"
+    monkeypatch.setattr(cursor_mod, "_cursor_chats_root", lambda: chats_root)
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    p_hash = cursor_mod.project_hash(str(cwd))
+    agent_dir = chats_root / p_hash / "sess-123"
+    agent_dir.mkdir(parents=True)
+    store = agent_dir / "store.db"
+    _make_store(store, _CONVERSATION)
+
+    p = CursorProvider()
+    assert p.resolve_session_transcript("sess-123", str(cwd)) == str(store)
+    assert p.resolve_session_transcript("nonexistent", str(cwd)) is None
+
+
+def test_list_sessions_for_cwd(tmp_path, monkeypatch):
+    chats_root = tmp_path / "chats"
+    monkeypatch.setattr(cursor_mod, "_cursor_chats_root", lambda: chats_root)
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    p_hash = cursor_mod.project_hash(str(cwd))
+
+    # Session 1: with prompt_history.json
+    dir1 = chats_root / p_hash / "sess-1"
+    dir1.mkdir(parents=True)
+    _make_store(dir1 / "store.db", _CONVERSATION)
+    (dir1 / "prompt_history.json").write_text(
+        json.dumps(["latest prompt", "first prompt"]), encoding="utf-8"
+    )
+    os.utime(dir1 / "store.db", (1000.0, 1000.0))
+
+    # Session 2: with meta.json title
+    dir2 = chats_root / p_hash / "sess-2"
+    dir2.mkdir(parents=True)
+    _make_store(dir2 / "store.db", _CONVERSATION)
+    (dir2 / "meta.json").write_text(
+        json.dumps({"title": "Fix the bug"}), encoding="utf-8"
+    )
+    os.utime(dir2 / "store.db", (2000.0, 2000.0))
+
+    p = CursorProvider()
+    cands = p.list_sessions_for_cwd(str(cwd), limit=5)
+    assert len(cands) == 2
+    # Newest first: sess-2, then sess-1
+    assert cands[0].session_id == "sess-2"
+    assert cands[0].summary == "Fix the bug"
+    assert cands[1].session_id == "sess-1"
+    assert cands[1].summary == "first prompt"
+
+
+def test_discover_session_for_pane(tmp_path, monkeypatch):
+    p = CursorProvider()
+    # When get_foreground_pid returns 0, returns None
+    monkeypatch.setattr(
+        "ccslack.providers.process_detection.get_foreground_pid", lambda _tty: 0
+    )
+    assert p.discover_session_for_pane("/some/cwd", "/dev/pts/99") is None
+
+    # When get_foreground_pid returns a PID with open store.db link
+    pid = 99999
+    monkeypatch.setattr(
+        "ccslack.providers.process_detection.get_foreground_pid", lambda _tty: pid
+    )
+    store = tmp_path / ".cursor" / "chats" / "abc123hash" / "sess-pane" / "store.db"
+    store.parent.mkdir(parents=True)
+    _make_store(store, _CONVERSATION)
+
+    monkeypatch.setattr(
+        cursor_mod,
+        "_find_store_in_proc_fds",
+        lambda _p, _pat: ("sess-pane", store),
+    )
+    ev = p.discover_session_for_pane(str(tmp_path), "/dev/pts/99")
+    assert ev is not None
+    assert ev.session_id == "sess-pane"
+    assert ev.transcript_path == str(store)
+
+
+def test_parse_transcript_entries_reasoning(tmp_path):
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "reasoning", "text": "Let me think about this."},
+                {"type": "text", "text": "Here is the answer."},
+            ],
+        },
+    ]
+    store = tmp_path / "store.db"
+    _make_store(store, messages)
+    p = CursorProvider()
+    entries, _ = p.read_transcript_file(str(store), 0)
+    parsed, _ = p.parse_transcript_entries(entries, {})
+    assert len(parsed) == 2
+    assert parsed[0].content_type == "thinking"
+    assert "Let me think about this." in parsed[0].text
+    assert parsed[0].phase == "commentary"
+    assert parsed[1].content_type == "text"
+    assert parsed[1].text == "Here is the answer."

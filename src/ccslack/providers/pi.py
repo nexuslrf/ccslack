@@ -377,9 +377,7 @@ class PiProvider(JsonlProvider):
                 return str(path)
         return None
 
-    def discover_session_for_pane(
-        self, cwd: str, tty: str
-    ) -> SessionStartEvent | None:
+    def discover_session_for_pane(self, cwd: str, tty: str) -> SessionStartEvent | None:
         """Attribute a session to the pi process running on *tty*.
 
         Pi doesn't expose its session id via cmdline or environ, so we match
@@ -414,9 +412,7 @@ class PiProvider(JsonlProvider):
 
     # ── Commands ─────────────────────────────────────────────────────────
 
-    def list_sessions_for_cwd(
-        self, cwd: str, limit: int = 6
-    ) -> list[SessionCandidate]:
+    def list_sessions_for_cwd(self, cwd: str, limit: int = 6) -> list[SessionCandidate]:
         """List recent pi sessions for *cwd* (attach picker), newest first."""
         try:
             resolved = str(Path(cwd).resolve())

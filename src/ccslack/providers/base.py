@@ -309,9 +309,7 @@ class AgentProvider(Protocol):
         """
         ...
 
-    def discover_session_for_pane(
-        self, cwd: str, tty: str
-    ) -> SessionStartEvent | None:
+    def discover_session_for_pane(self, cwd: str, tty: str) -> SessionStartEvent | None:
         """Attribute a session to the agent process running on *tty*.
 
         Uses the process tree (pane_pid → agent process → its session) to
@@ -325,9 +323,7 @@ class AgentProvider(Protocol):
         """
         ...
 
-    def list_sessions_for_cwd(
-        self, cwd: str, limit: int = 6
-    ) -> list[SessionCandidate]:
+    def list_sessions_for_cwd(self, cwd: str, limit: int = 6) -> list[SessionCandidate]:
         """List recent sessions for a cwd, newest first (attach picker).
 
         Returns up to *limit* candidates matching *cwd*. Providers that

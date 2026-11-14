@@ -41,9 +41,7 @@ def _provider_option(name: str) -> dict[str, Any]:
 
 def _host_block(hosts: list[str], default_host: str) -> dict[str, Any]:
     """A static_select for the target fleet host (multi-host only)."""
-    options = [
-        {"text": {"type": "plain_text", "text": h}, "value": h} for h in hosts
-    ]
+    options = [{"text": {"type": "plain_text", "text": h}, "value": h} for h in hosts]
     initial = next((o for o in options if o["value"] == default_host), options[0])
     return {
         "type": "input",
@@ -74,9 +72,7 @@ def build_new_session_view(
     if default_provider not in _PROVIDERS:
         default_provider = "claude"
     initial = _provider_option(default_provider)
-    host_blocks = (
-        [_host_block(hosts, default_host)] if hosts and len(hosts) > 1 else []
-    )
+    host_blocks = [_host_block(hosts, default_host)] if hosts and len(hosts) > 1 else []
     return {
         "type": "modal",
         "callback_id": "ccslack_new_modal",

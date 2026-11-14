@@ -99,9 +99,7 @@ def _bind(channel: str, window: str) -> None:
 
 
 def _answer(text: str) -> NewMessage:
-    return NewMessage(
-        session_id="s1", text=text, is_complete=True, content_type="text"
-    )
+    return NewMessage(session_id="s1", text=text, is_complete=True, content_type="text")
 
 
 @pytest.mark.asyncio
@@ -130,7 +128,9 @@ async def test_unmute_flushes_the_buffered_answer():
 
     await _handle_mute(client, "C1", "U1", ["all"])
 
-    posts = [c.kwargs.get("text", "") for c in client.calls if c.method == "chat_postMessage"]
+    posts = [
+        c.kwargs.get("text", "") for c in client.calls if c.method == "chat_postMessage"
+    ]
     assert any("missed answer" in p for p in posts)
     assert mute_buffer.take("@1") is None  # consumed
 
@@ -173,6 +173,8 @@ async def test_unmute_flushes_up_to_two_answers():
 
     await _handle_mute(client, "C1", "U1", ["all"])
 
-    posts = [c.kwargs.get("text", "") for c in client.calls if c.method == "chat_postMessage"]
+    posts = [
+        c.kwargs.get("text", "") for c in client.calls if c.method == "chat_postMessage"
+    ]
     assert any("answer one" in p and "answer two" in p for p in posts)
     assert mute_buffer.take("@1") is None

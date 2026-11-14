@@ -99,7 +99,8 @@ async def test_refresh_loop_stops_when_window_dies(monkeypatch):
 def test_toolbar_blocks_include_expand_button():
     blocks, _ = toolbar.build_toolbar_blocks("@32", "pane text")
     util_rows = [
-        b for b in blocks
+        b
+        for b in blocks
         if b["type"] == "actions"
         and any(e.get("action_id") == "ccslack_toolbar_expand" for e in b["elements"])
     ]
@@ -113,10 +114,9 @@ def test_toolbar_blocks_include_expand_button():
 def test_toolbar_snippet_clipped_to_lines():
     pane = "\n".join(f"line{i}" for i in range(30))
     blocks, _ = toolbar.build_toolbar_blocks("@32", pane, lines=20)
-    code = [
-        b for b in blocks
-        if b["type"] == "section" and "```" in b["text"]["text"]
-    ][0]["text"]["text"]
+    code = [b for b in blocks if b["type"] == "section" and "```" in b["text"]["text"]][
+        0
+    ]["text"]["text"]
     assert "line29" in code
     assert "line9" not in code  # only the last 20 lines
     assert "line10" in code

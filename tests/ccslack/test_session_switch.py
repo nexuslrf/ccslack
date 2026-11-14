@@ -61,8 +61,16 @@ async def test_deliver_sets_switch_pending(monkeypatch):
         return None
 
     monkeypatch.setattr(agent_input.tmux_manager, "send_keys", _noop_send)
-    monkeypatch.setattr(agent_input, "shell_capture", type("S", (), {"is_shell_window": staticmethod(lambda _: False)})())
-    monkeypatch.setattr(agent_input, "shell_marker", type("M", (), {"has_marker": staticmethod(lambda _: False)})())
+    monkeypatch.setattr(
+        agent_input,
+        "shell_capture",
+        type("S", (), {"is_shell_window": staticmethod(lambda _: False)})(),
+    )
+    monkeypatch.setattr(
+        agent_input,
+        "shell_marker",
+        type("M", (), {"has_marker": staticmethod(lambda _: False)})(),
+    )
 
     async def _fake_open_toolbar(_client, _channel, _wid):
         pass
@@ -95,8 +103,16 @@ async def test_deliver_does_not_flag_normal_text(monkeypatch):
         return None
 
     monkeypatch.setattr(agent_input.tmux_manager, "send_keys", _noop_send)
-    monkeypatch.setattr(agent_input, "shell_capture", type("S", (), {"is_shell_window": staticmethod(lambda _: False)})())
-    monkeypatch.setattr(agent_input, "shell_marker", type("M", (), {"has_marker": staticmethod(lambda _: False)})())
+    monkeypatch.setattr(
+        agent_input,
+        "shell_capture",
+        type("S", (), {"is_shell_window": staticmethod(lambda _: False)})(),
+    )
+    monkeypatch.setattr(
+        agent_input,
+        "shell_marker",
+        type("M", (), {"has_marker": staticmethod(lambda _: False)})(),
+    )
 
     async def _fake_open_toolbar(_client, _channel, _wid):
         pass

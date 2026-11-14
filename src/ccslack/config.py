@@ -261,7 +261,9 @@ class Config:
         self.workers_raw: str = os.getenv("CCSLACK_WORKERS", "")
         # Post host connect/disconnect lines to the meta channel. Default off —
         # check status on demand with `/ccslack fleet` instead.
-        self.fleet_notify: bool = os.getenv("CCSLACK_FLEET_NOTIFY", "false").lower() in (
+        self.fleet_notify: bool = os.getenv(
+            "CCSLACK_FLEET_NOTIFY", "false"
+        ).lower() in (
             "1",
             "true",
             "yes",
@@ -291,9 +293,7 @@ class Config:
         detail = (os.getenv("CCSLACK_TOOLCALLS") or "").strip().lower()
         if detail not in ("full", "calls", "hidden"):
             if detail:
-                logger.warning(
-                    "Invalid CCSLACK_TOOLCALLS=%r; using 'calls'", detail
-                )
+                logger.warning("Invalid CCSLACK_TOOLCALLS=%r; using 'calls'", detail)
             legacy_hide = os.getenv("CCSLACK_HIDE_TOOL_CALLS", "").lower() in (
                 "1",
                 "true",
@@ -313,16 +313,20 @@ class Config:
         # When an agent's final answer names files in the project, offer a
         # "Show files" button that lists exactly those files for one-tap upload
         # (validated like /ccslack send). Set CCSLACK_FILE_REFS=false to skip.
-        self.file_refs_offer: bool = os.getenv(
-            "CCSLACK_FILE_REFS", "true"
-        ).lower() in ("1", "true", "yes")
+        self.file_refs_offer: bool = os.getenv("CCSLACK_FILE_REFS", "true").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
 
         # After `/ccslack new` creates a session, post a join offer in the meta
         # channel so other allowed users can opt into the new private channel.
         # Set CCSLACK_JOIN_OFFER=false to skip it.
-        self.join_offer: bool = os.getenv(
-            "CCSLACK_JOIN_OFFER", "true"
-        ).lower() in ("1", "true", "yes")
+        self.join_offer: bool = os.getenv("CCSLACK_JOIN_OFFER", "true").lower() in (
+            "1",
+            "true",
+            "yes",
+        )
 
         # Public-channel ("office") mode. When true, ccslack creates PUBLIC
         # session channels AND stops trusting channel membership for auth — a

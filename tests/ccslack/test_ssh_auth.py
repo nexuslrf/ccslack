@@ -40,7 +40,10 @@ def test_looks_like_prompt_password():
 
 
 def test_looks_like_prompt_false_for_plain_output():
-    assert ssh_auth.looks_like_prompt("just some log line\n", r"(?i)password.*:\s*$") is False
+    assert (
+        ssh_auth.looks_like_prompt("just some log line\n", r"(?i)password.*:\s*$")
+        is False
+    )
 
 
 def test_parse_options_duo():
@@ -75,10 +78,7 @@ async def test_responder_registry_roundtrip():
 def test_build_prompt_blocks_has_option_and_passcode():
     blocks = build_prompt_blocks("gpu1", _DUO, [("1", "Duo Push to Xperia (Android)")])
     action_ids = [
-        e["action_id"]
-        for b in blocks
-        if b["type"] == "actions"
-        for e in b["elements"]
+        e["action_id"] for b in blocks if b["type"] == "actions" for e in b["elements"]
     ]
     assert "ccslack_ssh_opt:1" in action_ids
     assert "ccslack_ssh_pass" in action_ids

@@ -38,14 +38,20 @@ def _bind(channel: str, window: str) -> None:
 
 def _commentary(text: str = "First, checking the repo…") -> NewMessage:
     return NewMessage(
-        session_id="s1", text=text, is_complete=True, content_type="text",
+        session_id="s1",
+        text=text,
+        is_complete=True,
+        content_type="text",
         phase="commentary",
     )
 
 
 def _final(text: str = "Done — build succeeded.") -> NewMessage:
     return NewMessage(
-        session_id="s1", text=text, is_complete=True, content_type="text",
+        session_id="s1",
+        text=text,
+        is_complete=True,
+        content_type="text",
         phase="final_answer",
     )
 
@@ -56,10 +62,22 @@ def _final(text: str = "Done — build succeeded.") -> NewMessage:
 def test_codex_agent_message_carries_commentary_phase():
     p = CodexProvider()
     entries = [
-        {"type": "event_msg", "payload": {
-            "type": "agent_message", "message": "checking things", "phase": "commentary"}},
-        {"type": "event_msg", "payload": {
-            "type": "agent_message", "message": "here is the answer", "phase": "final_answer"}},
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "agent_message",
+                "message": "checking things",
+                "phase": "commentary",
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "agent_message",
+                "message": "here is the answer",
+                "phase": "final_answer",
+            },
+        },
     ]
     msgs, _ = p.parse_transcript_entries(entries, {})
     by_phase = {m.phase: m.text for m in msgs if m.content_type == "text"}
@@ -177,7 +195,9 @@ async def test_commentary_command_hides_and_toggles():
 async def test_commentary_command_rejects_unbound():
     client = FakeSlackClient()
     await _handle_commentary(client, "C0NOPE", "U1", ["hide"])
-    assert "bound session channel" in client.last_call("chat_postEphemeral").kwargs["text"]
+    assert (
+        "bound session channel" in client.last_call("chat_postEphemeral").kwargs["text"]
+    )
 
 
 @pytest.mark.asyncio
@@ -211,7 +231,9 @@ async def test_commentary_posts_under_thread_final_answer_stays_flat():
     commentary = next(
         p for p in posts if ":thinking_face:" in (p.kwargs.get("text") or "")
     )
-    final = next(p for p in posts if "Here is the answer." in (p.kwargs.get("text") or ""))
+    final = next(
+        p for p in posts if "Here is the answer." in (p.kwargs.get("text") or "")
+    )
 
     assert parent.kwargs.get("thread_ts") is None  # parent is flat
     assert commentary.kwargs.get("thread_ts") == "111.1"  # commentary threaded

@@ -216,7 +216,9 @@ class RouterSource(EventSource):
 
     async def start(self) -> None:
         if not config.slack_app_token:
-            raise ValueError("SLACK_APP_TOKEN is required for the router (Socket Mode).")
+            raise ValueError(
+                "SLACK_APP_TOKEN is required for the router (Socket Mode)."
+            )
         self._handler = _RoutingHandler(self._app, self._router, config.slack_app_token)
         await self._handler.connect_async()
         logger.info("Router Socket Mode connected (host=%s)", self._router.local_host)

@@ -10,8 +10,13 @@ from ccslack.router import Router, channel_of, host_directive, route_and_dispatc
 
 
 def test_host_directive_parses_flag():
-    assert host_directive({"command": "/ccslack", "text": "new /p codex --host gpu1"}) == "gpu1"
-    assert host_directive({"command": "/ccslack", "text": "new /p --host=gpu2"}) == "gpu2"
+    assert (
+        host_directive({"command": "/ccslack", "text": "new /p codex --host gpu1"})
+        == "gpu1"
+    )
+    assert (
+        host_directive({"command": "/ccslack", "text": "new /p --host=gpu2"}) == "gpu2"
+    )
 
 
 def test_host_directive_none_without_flag_or_command():

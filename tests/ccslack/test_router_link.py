@@ -32,7 +32,11 @@ _MESSAGE = {
 
 async def _authorize(*_a, **_k) -> AuthorizeResult:
     return AuthorizeResult(
-        enterprise_id=None, team_id="T1", bot_token="xoxb-fake", bot_id="B1", bot_user_id="U0BOT"
+        enterprise_id=None,
+        team_id="T1",
+        bot_token="xoxb-fake",
+        bot_id="B1",
+        bot_user_id="U0BOT",
     )
 
 

@@ -111,7 +111,9 @@ def test_channel_grants_persist_roundtrip(router: ThreadRouter) -> None:
     assert other.list_grants("C1") == ["U1", "U2"]
 
 
-def test_channel_grants_survive_rebind_cleared_on_teardown(router: ThreadRouter) -> None:
+def test_channel_grants_survive_rebind_cleared_on_teardown(
+    router: ThreadRouter,
+) -> None:
     router.bind_channel("C1", "@1")
     router.grant_user("C1", "U1")
     # Rebind (restore) keeps grants.

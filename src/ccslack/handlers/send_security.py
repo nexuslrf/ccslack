@@ -224,7 +224,9 @@ def _check_size_and_type(path: Path) -> str | None:
     return None
 
 
-def validate_sendable(path: Path, cwd: Path, *, allow_outside: bool = False) -> str | None:
+def validate_sendable(
+    path: Path, cwd: Path, *, allow_outside: bool = False
+) -> str | None:
     """Run the full security pipeline for *path* relative to *cwd*.
 
     Returns a human-readable error string on the first failed check, or None

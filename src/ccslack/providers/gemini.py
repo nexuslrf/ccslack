@@ -740,16 +740,23 @@ class GeminiProvider(JsonlProvider):
         *,
         age_limit: float,
         now: float,
+        exclude: frozenset[str] | None = None,
+        min_mtime: float = 0.0,
     ) -> SessionStartEvent | None:
         """Return the newest matching session event from candidate files."""
         sessions.sort(reverse=True)
+        skip = exclude or frozenset()
         for mtime, fpath in sessions[:50]:
+            if min_mtime > 0 and mtime < min_mtime:
+                continue
             if age_limit > 0 and now - mtime > age_limit:
                 break
             meta = _read_gemini_session_meta(fpath)
             if not meta:
                 continue
             session_id, project_hash = meta
+            if session_id in skip:
+                continue
             # Match project strictly to avoid cross-project false positives.
             if project_hash != expected_hash:
                 continue
@@ -767,6 +774,8 @@ class GeminiProvider(JsonlProvider):
         window_key: str,
         *,
         max_age: float | None = None,
+        exclude: frozenset[str] | None = None,
+        min_mtime: float = 0.0,
     ) -> SessionStartEvent | None:
         """Discover latest Gemini transcript matching cwd.
 
@@ -797,6 +806,8 @@ class GeminiProvider(JsonlProvider):
             window_key,
             age_limit=age_limit,
             now=now,
+            exclude=exclude,
+            min_mtime=min_mtime,
         )
 
     def discover_commands(self, base_dir: str) -> list[DiscoveredCommand]:

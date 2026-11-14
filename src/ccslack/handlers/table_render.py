@@ -422,7 +422,9 @@ def markdown_to_table_block(block: str) -> dict | None:
 
 
 async def _post_native_tables(
-    client, channel_id: str, blocks: list[str]  # noqa: ANN001
+    client,
+    channel_id: str,
+    blocks: list[str],  # noqa: ANN001
 ) -> bool:
     """Post each detected table as a native Slack table block message.
 

@@ -49,8 +49,7 @@ async def test_exits_after_rapid_burst(monkeypatch):
     tm = _wire(monkeypatch, fake)
 
     assert (
-        await tm.interrupt_agent_to_shell("@1", settle=0, burst=3, burst_gap=0)
-        is True
+        await tm.interrupt_agent_to_shell("@1", settle=0, burst=3, burst_gap=0) is True
     )
     assert fake.sent == ["C-c", "C-c", "C-c"]
     assert fake.presses >= 3
@@ -82,9 +81,7 @@ async def test_returns_false_when_window_dies(monkeypatch):
     monkeypatch.setattr(tm, "find_window_by_id", _find_none)
     monkeypatch.setattr(tm, "send_keys", _send_false)
 
-    assert (
-        await tm.interrupt_agent_to_shell("@1", settle=0, burst_gap=0) is False
-    )
+    assert await tm.interrupt_agent_to_shell("@1", settle=0, burst_gap=0) is False
 
 
 @pytest.mark.asyncio

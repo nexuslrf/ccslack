@@ -133,6 +133,7 @@ def _match_transcript(
         window_key=window_key,
     )
 
+
 _MODE_MARKERS: tuple[str, ...] = ("\u23f5\u23f5", "\u23f8")
 _MODE_HINTS: tuple[str, ...] = (
     "auto mode",
@@ -401,7 +402,9 @@ class ClaudeProvider:
         return None
 
     def resolve_session_transcript(
-        self, session_id: str, cwd: str  # noqa: ARG002
+        self,
+        session_id: str,
+        cwd: str,  # noqa: ARG002
     ) -> str | None:
         """Resolve a known Claude session id to its transcript file path.
 
@@ -417,9 +420,7 @@ class ClaudeProvider:
         fpath = project_dir / f"{session_id}.jsonl"
         return str(fpath) if fpath.is_file() else None
 
-    def discover_session_for_pane(
-        self, cwd: str, tty: str
-    ) -> SessionStartEvent | None:
+    def discover_session_for_pane(self, cwd: str, tty: str) -> SessionStartEvent | None:
         """Attribute a session to the Claude process running on *tty*.
 
         Claude exposes its session id via ``--session-id <uuid>`` or
@@ -441,7 +442,9 @@ class ClaudeProvider:
             path = self.resolve_session_transcript(session_id, cwd)
             if path:
                 return SessionStartEvent(
-                    session_id=session_id, cwd=cwd, transcript_path=path,
+                    session_id=session_id,
+                    cwd=cwd,
+                    transcript_path=path,
                     window_key="",
                 )
 
@@ -449,14 +452,14 @@ class ClaudeProvider:
         path = _extract_path_flag(cmdline, "--resume")
         if path and Path(path).is_file():
             return SessionStartEvent(
-                session_id=Path(path).stem, cwd=cwd, transcript_path=path,
+                session_id=Path(path).stem,
+                cwd=cwd,
+                transcript_path=path,
                 window_key="",
             )
         return None
 
-    def list_sessions_for_cwd(
-        self, cwd: str, limit: int = 6
-    ) -> list[SessionCandidate]:
+    def list_sessions_for_cwd(self, cwd: str, limit: int = 6) -> list[SessionCandidate]:
         """List recent claude sessions for *cwd* (attach picker), newest first.
 
         Scans the cwd's project dir for *.jsonl transcripts and extracts a

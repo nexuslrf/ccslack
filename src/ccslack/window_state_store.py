@@ -53,6 +53,7 @@ def normalize_tool_call_visibility(mode: str) -> str:
     """Canonicalise a tool-call visibility value (maps the legacy ``shown``)."""
     return _TOOL_CALL_LEGACY_ALIASES.get(mode, mode)
 
+
 # Per-window override for grouping tool chains into a Slack thread.
 # "default" defers to config.thread_tool_calls; "on"/"off" force it.
 THREAD_TOOL_CALLS_MODES: tuple[str, ...] = ("default", "on", "off")
@@ -756,7 +757,9 @@ class WindowStateStore:
     def toggle_commentary_visibility(self, window_id: str) -> str:
         """Flip commentary visibility between 'shown' and 'hidden'."""
         new_mode = (
-            "hidden" if self.get_commentary_visibility(window_id) == "shown" else "shown"
+            "hidden"
+            if self.get_commentary_visibility(window_id) == "shown"
+            else "shown"
         )
         self.set_commentary_visibility(window_id, new_mode)
         return new_mode

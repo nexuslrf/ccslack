@@ -167,9 +167,7 @@ _SNAPSHOT_LINES = 12
 _EXPAND_STEP_LINES = 10
 
 
-async def _capture_pane_snippet(
-    window_id: str, lines: int = _SNAPSHOT_LINES
-) -> str:
+async def _capture_pane_snippet(window_id: str, lines: int = _SNAPSHOT_LINES) -> str:
     """Last *lines* of ANSI-stripped tmux pane text."""
     raw = await tmux_manager.capture_pane_scrollback(
         window_id, history=200, with_ansi=True

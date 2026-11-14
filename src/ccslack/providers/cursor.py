@@ -26,18 +26,23 @@ every commit, so the monitor's mtime gate fires); reads strip the suffix and
 open the base DB read-only.
 """
 
+import contextlib
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
 import sqlite3
 import time
 from typing import Any, ClassVar
 
+from ccslack.expandable_quote import format_expandable_quote
 from ccslack.providers._jsonl import JsonlProvider
 from ccslack.providers.base import (
     AgentMessage,
     ProviderCapabilities,
     RESUME_ID_RE,
+    SessionCandidate,
     SessionStartEvent,
 )
 
@@ -48,6 +53,7 @@ _MAX_TOOL_SUMMARY = 200
 _MAX_TOOL_RESULT = 4000
 _DISCOVER_MAX_AGE_SECS = 300.0
 _WAL_SUFFIXES = ("-wal", "-shm")
+_STORE_DB_FD_RE = re.compile(r"/\.cursor/chats/[a-f0-9]+/([a-zA-Z0-9_-]+)/store\.db")
 
 
 def _cursor_chats_root() -> Path:
@@ -123,6 +129,126 @@ def _assistant_text_parts(content: Any) -> str:
         for part in content
         if isinstance(part, dict) and part.get("type") == "text"
     )
+
+
+def _find_store_in_proc_fds(
+    pid: int, pattern: re.Pattern[str]
+) -> tuple[str, Path] | None:
+    """Inspect /proc/<pid>/fd (and child processes) for open store.db."""
+    pids = [pid]
+    task_children = f"/proc/{pid}/task/{pid}/children"
+    try:
+        with open(task_children, "r", encoding="utf-8") as f:
+            for entry in f.read().split():
+                with contextlib.suppress(ValueError):
+                    pids.append(int(entry))
+    except OSError:
+        pass
+
+    for p in pids:
+        fd_dir = f"/proc/{p}/fd"
+        if not os.path.isdir(fd_dir):
+            continue
+        try:
+            for fd in os.listdir(fd_dir):
+                try:
+                    target = os.readlink(os.path.join(fd_dir, fd))
+                except OSError:
+                    continue
+                m = pattern.search(target)
+                if m:
+                    base_store = Path(_base_db_path(target))
+                    if base_store.is_file():
+                        return m.group(1), base_store
+        except OSError:
+            continue
+    return None
+
+
+def _clean_user_prompt(text: str) -> str:
+    """Clean user prompt text by stripping xml tags and taking first line."""
+    cleaned = text.strip()
+    if "<user_query>" in cleaned:
+        cleaned = cleaned.split("<user_query>", 1)[-1].strip()
+    if cleaned.startswith("<user_info>"):
+        return ""
+    return cleaned.lstrip("\n ").splitlines()[0][:60].strip()
+
+
+def _summary_from_prompt_history(agent_dir: Path) -> str | None:
+    prompt_hist = agent_dir / "prompt_history.json"
+    if not prompt_hist.is_file():
+        return None
+    try:
+        prompts = json.loads(prompt_hist.read_text(encoding="utf-8"))
+        if isinstance(prompts, list):
+            for p in reversed(prompts):
+                if isinstance(p, str) and p.strip():
+                    line = _clean_user_prompt(p)
+                    if line:
+                        return line
+    except (OSError, json.JSONDecodeError):
+        pass
+    return None
+
+
+def _summary_from_meta(agent_dir: Path) -> str | None:
+    meta_file = agent_dir / "meta.json"
+    if not meta_file.is_file():
+        return None
+    try:
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        if isinstance(meta, dict):
+            title = meta.get("title")
+            if isinstance(title, str) and title.strip():
+                return title.strip()[:60]
+    except (OSError, json.JSONDecodeError):
+        pass
+    return None
+
+
+def _summary_from_store_db(store: Path) -> str | None:
+    try:
+        con = sqlite3.connect(
+            f"file:{store}?mode=ro", uri=True, timeout=_SQLITE_TIMEOUT
+        )
+        try:
+            for row in con.execute("SELECT data FROM blobs ORDER BY rowid LIMIT 15"):
+                obj = _decode_blob(row[0])
+                if obj and obj.get("role") == "user":
+                    text = _assistant_text_parts(obj.get("content"))
+                    line = _clean_user_prompt(text)
+                    if line:
+                        return line
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    return None
+
+
+def _filter_cursor_candidate_chats(
+    agent_dirs: list[Path],
+    *,
+    min_mtime: float,
+    age_limit: float,
+    now: float,
+    skip: frozenset[str],
+) -> list[tuple[float, str, Path]]:
+    candidates: list[tuple[float, str, Path]] = []
+    for agent_dir in agent_dirs:
+        if not agent_dir.is_dir() or agent_dir.name in skip:
+            continue
+        store = agent_dir / "store.db"
+        if not store.is_file():
+            continue
+        mtime = _newest_mtime(agent_dir)
+        if min_mtime > 0 and mtime < min_mtime:
+            continue
+        if age_limit > 0 and now - mtime > age_limit:
+            continue
+        candidates.append((mtime, agent_dir.name, store))
+    return candidates
 
 
 class CursorProvider(JsonlProvider):
@@ -228,10 +354,22 @@ class CursorProvider(JsonlProvider):
         if not isinstance(content, list):
             text = _assistant_text_parts(content)
             return (
-                [AgentMessage(text=text, role="assistant", content_type="text")]
+                [
+                    AgentMessage(
+                        text=text,
+                        role="assistant",
+                        content_type="text",
+                        phase="final_answer",
+                    )
+                ]
                 if text
                 else []
             )
+        has_tool_call = any(
+            isinstance(part, dict) and part.get("type") == "tool-call"
+            for part in content
+        )
+        text_phase = "commentary" if has_tool_call else "final_answer"
         out: list[AgentMessage] = []
         for part in content:
             if not isinstance(part, dict):
@@ -240,9 +378,23 @@ class CursorProvider(JsonlProvider):
             if ptype == "text" and part.get("text"):
                 out.append(
                     AgentMessage(
-                        text=part["text"], role="assistant", content_type="text"
+                        text=part["text"],
+                        role="assistant",
+                        content_type="text",
+                        phase=text_phase,
                     )
                 )
+            elif ptype in ("reasoning", "thinking"):
+                text = part.get("text", "")
+                if isinstance(text, str) and text.strip():
+                    out.append(
+                        AgentMessage(
+                            text=format_expandable_quote(text),
+                            role="assistant",
+                            content_type="thinking",
+                            phase="commentary",
+                        )
+                    )
             elif ptype == "tool-call":
                 tool_id = part.get("toolCallId")
                 tool_name = part.get("toolName") or "tool"
@@ -304,12 +456,113 @@ class CursorProvider(JsonlProvider):
             return None
         return AgentMessage(text=text, role=role, content_type="text")
 
+    def discover_session_for_pane(
+        self,  # noqa: ARG002 — protocol signature
+        cwd: str,
+        tty: str,
+    ) -> SessionStartEvent | None:
+        """Attribute a session to the Cursor process running on *tty*.
+
+        Cursor keeps the chat's ``store.db`` / ``store.db-wal`` open while
+        the session is active. Inspect ``/proc/<pid>/fd`` for the foreground
+        process on *tty* to find the exact active chat without guessing.
+        """
+        from .process_detection import get_foreground_pid
+
+        pid = int(get_foreground_pid(tty) or 0)
+        if pid <= 0:
+            return None
+        found = _find_store_in_proc_fds(pid, _STORE_DB_FD_RE)
+        if not found:
+            return None
+        session_id, base_store = found
+        return SessionStartEvent(
+            session_id=session_id,
+            cwd=cwd,
+            transcript_path=_wal_or_db(base_store),
+            window_key="",
+        )
+
+    def resolve_session_transcript(
+        self,  # noqa: ARG002 — protocol signature
+        session_id: str,
+        cwd: str,
+    ) -> str | None:
+        try:
+            resolved_cwd = str(Path(cwd).expanduser().resolve())
+        except OSError:
+            return None
+        store = (
+            _cursor_chats_root() / _project_hash(resolved_cwd) / session_id / "store.db"
+        )
+        if store.is_file():
+            return _wal_or_db(store)
+        return None
+
+    @staticmethod
+    def _extract_session_summary(agent_dir: Path, agent_id: str) -> str:
+        """Read a short summary from prompt_history.json, meta.json, or store.db."""
+        summary = _summary_from_prompt_history(agent_dir)
+        if summary:
+            return summary
+        summary = _summary_from_meta(agent_dir)
+        if summary:
+            return summary
+        store = agent_dir / "store.db"
+        if store.is_file():
+            summary = _summary_from_store_db(store)
+            if summary:
+                return summary
+        return f"Session {agent_id[:8]}"
+
+    def list_sessions_for_cwd(
+        self, cwd: str, limit: int = 6
+    ) -> list[SessionCandidate]:
+        """List recent Cursor sessions for cwd for the attach picker."""
+        try:
+            resolved_cwd = str(Path(cwd).expanduser().resolve())
+        except OSError:
+            return []
+        chats_root = _cursor_chats_root() / _project_hash(resolved_cwd)
+        if not chats_root.is_dir():
+            return []
+
+        candidates: list[tuple[float, str, Path, Path]] = []
+        try:
+            agent_dirs = list(chats_root.iterdir())
+        except OSError:
+            return []
+        for agent_dir in agent_dirs:
+            if not agent_dir.is_dir():
+                continue
+            store = agent_dir / "store.db"
+            if not store.is_file():
+                continue
+            mtime = _newest_mtime(agent_dir)
+            candidates.append((mtime, agent_dir.name, agent_dir, store))
+
+        candidates.sort(key=lambda c: c[0], reverse=True)
+        results: list[SessionCandidate] = []
+        for mtime, agent_id, agent_dir, store in candidates[:limit]:
+            summary = self._extract_session_summary(agent_dir, agent_id)
+            results.append(
+                SessionCandidate(
+                    session_id=agent_id,
+                    summary=summary,
+                    mtime=mtime,
+                    transcript_path=_wal_or_db(store),
+                )
+            )
+        return results
+
     def discover_transcript(
-        self,
+        self,  # noqa: ARG002 — protocol signature
         cwd: str,
         window_key: str,
         *,
         max_age: float | None = None,
+        exclude: frozenset[str] | None = None,
+        min_mtime: float = 0.0,
     ) -> SessionStartEvent | None:
         """Find the newest Cursor chat store for ``cwd``.
 
@@ -326,27 +579,21 @@ class CursorProvider(JsonlProvider):
         if not chats_root.is_dir():
             return None
 
-        best: tuple[float, str, Path] | None = None
         try:
             agent_dirs = list(chats_root.iterdir())
         except OSError:
             return None
-        for agent_dir in agent_dirs:
-            if not agent_dir.is_dir():
-                continue
-            store = agent_dir / "store.db"
-            if not store.is_file():
-                continue
-            mtime = _newest_mtime(agent_dir)
-            if best is None or mtime > best[0]:
-                best = (mtime, agent_dir.name, store)
-
-        if best is None:
+        candidates = _filter_cursor_candidate_chats(
+            agent_dirs,
+            min_mtime=min_mtime,
+            age_limit=_DISCOVER_MAX_AGE_SECS if max_age is None else max_age,
+            now=time.time(),
+            skip=exclude or frozenset(),
+        )
+        if not candidates:
             return None
-        mtime, agent_id, store = best
-        age_limit = _DISCOVER_MAX_AGE_SECS if max_age is None else max_age
-        if age_limit > 0 and time.time() - mtime > age_limit:
-            return None
+        candidates.sort(key=lambda c: c[0], reverse=True)
+        mtime, agent_id, store = candidates[0]
         return SessionStartEvent(
             session_id=agent_id,
             cwd=resolved_cwd,

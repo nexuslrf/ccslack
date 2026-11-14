@@ -303,7 +303,10 @@ class SessionMonitor:
             if not pane_tty:
                 continue
             # Lazy: process_detection runs ps — only needed at startup.
-            from .providers.process_detection import get_foreground_pid, get_process_start_time
+            from .providers.process_detection import (
+                get_foreground_pid,
+                get_process_start_time,
+            )
 
             pid = get_foreground_pid(pane_tty)
             if pid <= 0:
@@ -434,25 +437,33 @@ class SessionMonitor:
             # in the same cwd. Falls back to discover_transcript if the
             # provider doesn't implement it or it returns None.
             event = None
-            if hasattr(provider, "discover_session_for_pane"):
-                pane_tty = getattr(window, "pane_tty", "") or ""
-                if pane_tty:
+            try:
+                if hasattr(provider, "discover_session_for_pane"):
+                    pane_tty = getattr(window, "pane_tty", "") or ""
+                    if pane_tty:
+                        event = await asyncio.to_thread(
+                            provider.discover_session_for_pane,
+                            window.cwd,
+                            pane_tty,
+                        )
+                if event is None:
                     event = await asyncio.to_thread(
-                        provider.discover_session_for_pane,
+                        provider.discover_transcript,
                         window.cwd,
-                        pane_tty,
+                        window_id,
+                        **{
+                            "max_age": _HOOKLESS_REDISCOVERY_MAX_AGE
+                            if rediscovery
+                            else None,
+                            "exclude": claimed_by_others,
+                            "min_mtime": created_at if not rediscovery else 0.0,
+                        },
                     )
-            if event is None:
-                event = await asyncio.to_thread(
-                    provider.discover_transcript,
-                    window.cwd,
-                    window_id,
-                    **{
-                        "max_age": _HOOKLESS_REDISCOVERY_MAX_AGE if rediscovery else None,
-                        "exclude": claimed_by_others,
-                        "min_mtime": created_at if not rediscovery else 0.0,
-                    },
+            except Exception:
+                logger.exception(
+                    "Error discovering hookless session for window %s", window_id
                 )
+                continue
             if event is None:
                 continue
             if state and state.session_id == event.session_id:

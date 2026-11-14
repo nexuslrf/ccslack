@@ -519,7 +519,10 @@ def _build_browser_view(
                 {
                     "type": "button",
                     "action_id": f"ccslack_send_browse:{idx}",
-                    "text": {"type": "plain_text", "text": f":file_folder: {label}"[:75]},
+                    "text": {
+                        "type": "plain_text",
+                        "text": f":file_folder: {label}"[:75],
+                    },
                     "value": str(entry),
                 }
             )

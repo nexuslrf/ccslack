@@ -1682,9 +1682,7 @@ async def _handle_attach(
             provider.discover_session_for_pane, cwd, pane_tty
         )
     if event is None:
-        event = await asyncio.to_thread(
-            provider.discover_transcript, cwd, window_id
-        )
+        event = await asyncio.to_thread(provider.discover_transcript, cwd, window_id)
     if event is None:
         await _post_ephemeral(
             client.chat_postEphemeral,
@@ -1750,9 +1748,7 @@ async def _post_attach_picker(
     candidates: list[SessionCandidate] = []
     if provider_name:
         provider = get_provider_for_window(window_id, provider_name=provider_name)
-        candidates = await asyncio.to_thread(
-            provider.list_sessions_for_cwd, cwd, 6
-        )
+        candidates = await asyncio.to_thread(provider.list_sessions_for_cwd, cwd, 6)
     if not candidates:
         await _post_ephemeral(
             client.chat_postEphemeral,
@@ -1848,7 +1844,11 @@ def _register_attach_pick_action(app) -> None:  # noqa: ANN001
         try:
             await asyncio.to_thread(
                 session_map_sync.write_hookless_session_map,
-                window_id, session_id, cwd, transcript, provider_name,
+                window_id,
+                session_id,
+                cwd,
+                transcript,
+                provider_name,
             )
         except OSError:
             logger.exception("attach pick: session_map write failed for %s", window_id)
@@ -1970,7 +1970,9 @@ async def _upgrade_local() -> str:
 
     code, pull = _run("git", "pull", "--ff-only")
     if code != 0:
-        return f":x: local: `git pull --ff-only` failed — resolve manually\n```{pull}```"
+        return (
+            f":x: local: `git pull --ff-only` failed — resolve manually\n```{pull}```"
+        )
 
     code, after = _run("git", "log", "-1", "--oneline")
     code, sync = _run("uv", "sync", "--extra", "dev")
@@ -1995,8 +1997,13 @@ async def _upgrade_worker(host: str, ssh_target: str) -> str:
     try:
         proc = subprocess.run(
             [
-                "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-                ssh_target, remote,
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                ssh_target,
+                remote,
             ],
             capture_output=True,
             text=True,
@@ -2011,7 +2018,11 @@ async def _upgrade_worker(host: str, ssh_target: str) -> str:
     # Best-effort remote restart (never fatal).
     subprocess.run(
         [
-            "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
             ssh_target,
             "sudo -n systemctl restart ccslack 2>/dev/null"
             " || systemctl --user restart ccslack",
@@ -2235,8 +2246,7 @@ async def _handle_purge(
                 channel=channel_id,
                 user=user_id,
                 text=(
-                    f"ccslack: usage `{config.slash_command} purge "
-                    "before <30m|2h|1d>`."
+                    f"ccslack: usage `{config.slash_command} purge before <30m|2h|1d>`."
                 ),
             )
             return
@@ -2551,7 +2561,9 @@ async def _handle_kill(
                 text="ccslack: no active sessions.",
             )
             return
-        results = [await _kill_one(client, ch, wid, archive=archive) for ch, wid in targets]
+        results = [
+            await _kill_one(client, ch, wid, archive=archive) for ch, wid in targets
+        ]
         await _post_ephemeral(
             client.chat_postEphemeral,
             channel=channel_id,

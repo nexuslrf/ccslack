@@ -97,9 +97,7 @@ async def deliver_to_agent(
         # Marker path (preferred) only works when we have a Slack message to
         # anchor the exit-code reaction to; otherwise fall back to pane-diff.
         if slack_ts and await shell_marker.has_marker(window_id):
-            shell_marker.mark_slack_command(
-                window_id, slack_user_message_ts=slack_ts
-            )
+            shell_marker.mark_slack_command(window_id, slack_user_message_ts=slack_ts)
             use_marker = True
         else:
             await shell_capture.snapshot_pre_send(window_id, command=text)

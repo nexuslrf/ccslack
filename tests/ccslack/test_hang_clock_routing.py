@@ -60,6 +60,7 @@ async def test_tool_result_resets_hang_clock(monkeypatch):
         "ccslack.session_query.find_channels_for_session",
         lambda sid: [("C1", "@1")],
     )
+
     async def _noop_status(*_a, **_k):
         return None
 
@@ -200,3 +201,51 @@ def test_echo_state_persists_roundtrip():
     assert restored.echo_user_input is False
     # Default roundtrip: absent field → True.
     assert WindowState.from_dict({}).echo_user_input is True
+
+
+@pytest.mark.asyncio
+async def test_final_answer_clears_hang_clock(monkeypatch):
+    """When an assistant's final answer arrives, the hang clock must be cleared
+    so the auto-toolbar does not pop up 2 minutes later."""
+    import time
+    from ccslack.handlers.polling import coordinator as coord
+    from ccslack.session_monitor import NewMessage
+    from ccslack.slack_client import FakeSlackClient
+    from ccslack.thread_router import thread_router
+
+    thread_router.bind_channel("C1", "@1", window_name="w")
+    monkeypatch.setattr(
+        "ccslack.session_query.find_channels_for_session",
+        lambda sid: [("C1", "@1")],
+    )
+    async def _noop_status(*_a, **_k):
+        return None
+    monkeypatch.setattr("ccslack.handlers.status.update_status", _noop_status)
+
+    # Simulate an active prompt clock
+    coord._auto_toolbar["@1"] = (time.monotonic(), False, False)
+
+    msg = NewMessage(
+        session_id="s1",
+        text="Here is the final answer.",
+        is_complete=True,
+        content_type="text",
+        phase="final_answer",
+        role="assistant",
+    )
+    await mr.handle_new_message(msg, FakeSlackClient())
+    # Hang clock MUST be cleared!
+    assert "@1" not in coord._auto_toolbar
+
+    # Also verify when phase is None (e.g. unannotated text answer)
+    coord._auto_toolbar["@1"] = (time.monotonic(), False, False)
+    msg2 = NewMessage(
+        session_id="s1",
+        text="Another answer.",
+        is_complete=True,
+        content_type="text",
+        phase=None,
+        role="assistant",
+    )
+    await mr.handle_new_message(msg2, FakeSlackClient())
+    assert "@1" not in coord._auto_toolbar
