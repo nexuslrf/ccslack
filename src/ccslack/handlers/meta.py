@@ -2128,6 +2128,13 @@ async def _handle_grant(
         # A typed @mention only arrives as a usable id when the slash command
         # has "Escape channels, users, and links" enabled; otherwise it's plain
         # text. Pasting the member ID always works.
+        channel_id_like = [a for a in args if re.match(r"^[DCG][A-Z0-9]{6,}$", a)]
+        extra_hint = ""
+        if channel_id_like:
+            extra_hint = (
+                f"\n\n:bulb: `{', '.join(channel_id_like)}` is a channel or DM ID, "
+                "not a member ID. Slack user IDs start with `U` or `W`."
+            )
         await _post_ephemeral(
             client.chat_postEphemeral,
             channel=channel_id,
@@ -2138,6 +2145,7 @@ async def _handle_grant(
                 "member ID (profile → ⋯ → Copy member ID), e.g. "
                 f"`{config.slash_command} {verb} U0123ABC`, or enable "
                 "mention-escaping on the slash command."
+                f"{extra_hint}"
             ),
         )
         return
