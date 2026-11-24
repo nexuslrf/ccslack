@@ -286,20 +286,19 @@ class Config:
         # Global default tool-call *detail* — how much of the tool chain syncs to
         # Slack. Per-window WindowState.tool_call_visibility overrides it.
         #   full   — tool call + exec result
-        #   calls  — tool call only (exec result skipped; often noise) — DEFAULT
-        #   hidden — neither
-        # Legacy CCSLACK_HIDE_TOOL_CALLS=true still maps to ``hidden`` when
-        # CCSLACK_TOOLCALLS is unset.
+        #   calls  — tool call only (exec result skipped; often noise)
+        #   hidden — neither — DEFAULT
+        # Legacy CCSLACK_HIDE_TOOL_CALLS still honored when CCSLACK_TOOLCALLS is unset.
         detail = (os.getenv("CCSLACK_TOOLCALLS") or "").strip().lower()
         if detail not in ("full", "calls", "hidden"):
             if detail:
-                logger.warning("Invalid CCSLACK_TOOLCALLS=%r; using 'calls'", detail)
-            legacy_hide = os.getenv("CCSLACK_HIDE_TOOL_CALLS", "").lower() in (
-                "1",
-                "true",
-                "yes",
+                logger.warning("Invalid CCSLACK_TOOLCALLS=%r; using 'hidden'", detail)
+            legacy_show = os.getenv("CCSLACK_HIDE_TOOL_CALLS", "").lower() in (
+                "0",
+                "false",
+                "no",
             )
-            detail = "hidden" if legacy_hide else "calls"
+            detail = "calls" if legacy_show else "hidden"
         self.toolcall_detail: str = detail
 
         # When an agent answer contains a markdown table, offer a button to

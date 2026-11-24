@@ -51,8 +51,8 @@ async def _suppressed(window: str, msg: NewMessage, monkeypatch) -> bool:
 # ── defaults & normalisation ───────────────────────────────────────────────
 
 
-def test_global_default_is_calls():
-    assert config.toolcall_detail == "calls"
+def test_global_default_is_hidden():
+    assert config.toolcall_detail == "hidden"
 
 
 def test_legacy_shown_normalises_to_full():
@@ -63,7 +63,7 @@ def test_legacy_shown_normalises_to_full():
 
 def test_default_resolves_to_global():
     _bind("C1", "@1")  # no per-window override → default
-    assert window_query.resolved_toolcall_detail("@1") == "calls"
+    assert window_query.resolved_toolcall_detail("@1") == "hidden"
 
 
 def test_persisted_shown_round_trips_as_full():
@@ -107,9 +107,9 @@ async def test_hidden_drops_both(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_default_window_uses_global_calls(monkeypatch):
-    _bind("C1", "@1")  # default → global "calls"
-    assert await _suppressed("@1", _tool("tool_use"), monkeypatch) is False
+async def test_default_window_uses_global_hidden(monkeypatch):
+    _bind("C1", "@1")  # default → global "hidden"
+    assert await _suppressed("@1", _tool("tool_use"), monkeypatch) is True
     assert await _suppressed("@1", _tool("tool_result"), monkeypatch) is True
 
 

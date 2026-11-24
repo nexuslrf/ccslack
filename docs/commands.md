@@ -312,11 +312,11 @@ part, so it's skipped by default.
 | `full` (alias `shown`, `all`) | The tool **call** *and* its exec **result** post (result pairs into the call message in place). |
 | `calls` (alias `compact`, `noresults`) | The tool **call** only; the exec result is skipped. |
 | `hidden` (alias `off`) | Neither call nor result posts. |
-| `default` | Defer to the global `CCSLACK_TOOLCALLS` env var (default `calls`). |
+| `default` | Defer to the global `CCSLACK_TOOLCALLS` env var (default `hidden`). |
 
 No arg cycles `full → calls → hidden → default`. The global default is
-**`calls`** — set `CCSLACK_TOOLCALLS=full` for the old call+result behavior, or
-`hidden` for none. (Legacy `CCSLACK_HIDE_TOOL_CALLS=true` still maps to `hidden`.)
+**`hidden`** — set `CCSLACK_TOOLCALLS=calls` for call-only, or `full` for call+result.
+(Legacy `CCSLACK_HIDE_TOOL_CALLS=false` still maps to `calls`.)
 
 - **Where**: a bound session channel.
 - **Auth**: channel membership.

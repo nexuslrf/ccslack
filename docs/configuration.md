@@ -95,7 +95,7 @@ events instead of opening Socket Mode, so it runs without it.
 | Variable | Default | Description |
 |---|---|---|
 | `CCSLACK_STATUS_MODE` | `system` | Status emoji colour scheme. `system` = 🟢 working / 🟡 idle. `user` = 🟢 ready / 🟡 working. Invalid values fall back to `system`. |
-| `CCSLACK_TOOLCALLS` | `calls` | Global default tool-chain detail: `full` (tool call + exec result), `calls` (call only — exec result skipped, the usual noise), or `hidden` (neither). Per-channel `/ccslack toolcalls` overrides it. Legacy `CCSLACK_HIDE_TOOL_CALLS=true` still maps to `hidden` when this is unset. |
+| `CCSLACK_TOOLCALLS` | `hidden` | Global default tool-chain detail: `full` (tool call + exec result), `calls` (call only — exec result skipped), or `hidden` (neither — default). Per-channel `/ccslack toolcalls` overrides it. Legacy `CCSLACK_HIDE_TOOL_CALLS=false` still maps to `calls` when this is unset. |
 | `CCSLACK_THREAD_TOOL_CALLS` | `true` | Global default for grouping a turn's `tool_use` / `tool_result` / `thinking` under one threaded parent in the main channel (keeps long tool chains tidy). Plain answers + interactive prompts stay in the main channel. Per-channel `/ccslack thread [on\|off\|default]` overrides this. |
 
 ### Shell sessions
