@@ -78,7 +78,7 @@ def is_commentary_hidden(window_id: str) -> bool:
 def get_echo_user_input(window_id: str) -> bool:
     """False = the channel must not echo the user's own prompt messages."""
     state = window_store.window_states.get(window_id)
-    return state.echo_user_input if state else True
+    return state.echo_user_input if state else config.echo_user_input
 
 
 def get_batch_mode(window_id: str) -> str:

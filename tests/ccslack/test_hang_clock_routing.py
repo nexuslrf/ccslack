@@ -194,13 +194,13 @@ def test_echo_state_persists_roundtrip():
     from ccslack.window_state_store import WindowState
 
     ws = WindowState()
-    ws.echo_user_input = False
+    ws.echo_user_input = True
     d = ws.to_dict()
-    assert d["echo_user_input"] is False
+    assert d["echo_user_input"] is True
     restored = WindowState.from_dict(d)
-    assert restored.echo_user_input is False
-    # Default roundtrip: absent field → True.
-    assert WindowState.from_dict({}).echo_user_input is True
+    assert restored.echo_user_input is True
+    # Default roundtrip: absent field → False.
+    assert WindowState.from_dict({}).echo_user_input is False
 
 
 @pytest.mark.asyncio

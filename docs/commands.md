@@ -418,6 +418,16 @@ currently emits a commentary phase (Claude has no equivalent marker).
 - **Where**: a bound session channel.
 - **Auth**: channel membership.
 
+### `/ccslack echo [on|off]`
+
+Toggle echoing your own typed prompts back into this session's channel. Default is
+**`off`** — your prompt is forwarded to the agent, but the bot does not re-post it
+into the channel. Set to `on` if you want a visible `:bust_in_silhouette:` prompt echo.
+(Global default configured via `CCSLACK_ECHO=false`.)
+
+- **Where**: a bound session channel.
+- **Auth**: channel membership.
+
 ### `/ccslack run <prompt>`
 
 Explicitly send `<prompt>` to this channel's agent — the essential trigger in

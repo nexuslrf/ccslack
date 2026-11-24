@@ -301,6 +301,12 @@ class Config:
             detail = "calls" if legacy_show else "hidden"
         self.toolcall_detail: str = detail
 
+        # Whether user prompts forwarded to the agent echo back in Slack.
+        # Default: false. Per-channel /ccslack echo [on|off] overrides this.
+        self.echo_user_input: bool = os.getenv(
+            "CCSLACK_ECHO", "false"
+        ).lower() in ("1", "true", "yes")
+
         # When an agent answer contains a markdown table, offer a button to
         # render it as an image (Slack renders markdown tables poorly). The raw
         # text is always posted; this only controls the extra offer. Set
