@@ -22,7 +22,41 @@ def test_mark_active_creates_clock():
     assert notified is False
 
 
-def test_mark_active_resets_clock_keeps_opened():
+@pytest.mark.asyncio
+async def test_active_child_processes_resets_hang_timer(monkeypatch):
+    """When the agent's process has active child processes running (e.g. bash scripts),
+    the hang timer resets instead of false-alarming the toolbar."""
+    import time
+    from ccslack.slack_client import FakeSlackClient
+
+    # Hang timer expired 200s ago
+    now = time.monotonic()
+    coord._auto_toolbar["@1"] = (now - 200.0, False, False)
+
+    # Active children running on pane tty
+    monkeypatch.setattr(coord, "_has_active_child_processes", lambda _tty: True)
+    opened = []
+    monkeypatch.setattr(
+        "ccslack.handlers.toolbar.open_toolbar",
+        lambda _client, _channel, wid: opened.append(wid),
+    )
+
+    await coord._check_auto_toolbar(
+        FakeSlackClient(), "C1", "@1", now, pane_tty="/dev/pts/1"
+    )
+    # Toolbar should NOT have opened!
+    assert opened == []
+    # Hang timer should have been reset
+    sent_at, _, _ = coord._auto_toolbar["@1"]
+    assert sent_at == now
+
+    # Conversely, when no active children, toolbar opens after timeout
+    monkeypatch.setattr(coord, "_has_active_child_processes", lambda _tty: False)
+    coord._auto_toolbar["@1"] = (now - 200.0, False, False)
+    await coord._check_auto_toolbar(
+        FakeSlackClient(), "C1", "@1", now, pane_tty="/dev/pts/1"
+    )
+    assert opened == ["@1"]
     coord.mark_active("@1")
     # Simulate a hang that opened the toolbar.
     c, _o, _n = coord._auto_toolbar["@1"]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import re
 import structlog
 import time
@@ -173,6 +174,25 @@ async def stop_status_polling() -> None:
     logger.info("Status polling stopped")
 
 
+def _has_active_child_processes(tty: str) -> bool:
+    """True if the foreground process on *tty* has running subprocesses."""
+    if not tty:
+        return False
+    from ...providers.process_detection import get_foreground_pid
+
+    pid = int(get_foreground_pid(tty) or 0)
+    if pid <= 0:
+        return False
+    try:
+        children_path = f"/proc/{pid}/task/{pid}/children"
+        if os.path.exists(children_path):
+            with open(children_path, "r", encoding="utf-8") as f:
+                return bool(f.read().split())
+    except OSError:
+        pass
+    return False
+
+
 # Approval/wait chrome in an agent TUI pane — a one-shot at startup, NOT a
 # continuous probe. Matching any of these means the agent was stuck on an
 # approval when the bot (re)started, so its in-memory hang clock was lost.
@@ -265,7 +285,13 @@ async def _tick(client: SlackClient, update_status) -> None:  # noqa: ANN001
         # Auto-toolbar: if the agent has been quiet for >2 min after a prompt,
         # auto-open the toolbar (likely waiting for human input/approval).
         # At >10 min, @channel once. Closes on final_answer via end_turn.
-        await _check_auto_toolbar(client, channel_id, window_id, now)
+        await _check_auto_toolbar(
+            client,
+            channel_id,
+            window_id,
+            now,
+            pane_tty=getattr(live_window, "pane_tty", "") or "",
+        )
 
         # Marker-driven shell monitor: for shell-provider windows, passively
         # poll the pane and relay output as it streams. Falls back silently
@@ -286,6 +312,8 @@ async def _check_auto_toolbar(
     channel_id: str,
     window_id: str,
     now: float,
+    *,
+    pane_tty: str = "",
 ) -> None:
     """Auto-open toolbar on hang, @channel on extended hang.
 
@@ -304,6 +332,12 @@ async def _check_auto_toolbar(
     last_activity = _last_activity.get(window_id)
     if last_activity is not None and (now - last_activity) < IDLE_DECAY_SECONDS:
         # Agent is active — reset the hang timer but keep toolbar state.
+        _auto_toolbar[window_id] = (now, toolbar_opened, False)
+        return
+
+    # Reset if the agent's process is actively executing child processes
+    # (e.g. bash commands, python scripts, builds) — it's working, not hanging.
+    if pane_tty and _has_active_child_processes(pane_tty):
         _auto_toolbar[window_id] = (now, toolbar_opened, False)
         return
 
