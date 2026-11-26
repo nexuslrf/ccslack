@@ -129,8 +129,8 @@ def test_parse_transcript_entries_emits_text_and_tool_pairing(tmp_path):
     assert "Shell" in tool_use.text and "ls -la" in tool_use.text
     assert tool_result.tool_use_id == "tc1"
     assert tool_result.text == "file1\nfile2"
-    # user + system turns are not echoed back; tool call was resolved.
-    assert all(m.role == "assistant" for m in messages)
+    user_msg = next(m for m in messages if m.role == "user")
+    assert user_msg.text == "hi"
     assert pending == {}
 
 
@@ -333,9 +333,10 @@ def test_parse_transcript_entries_reasoning(tmp_path):
     p = CursorProvider()
     entries, _ = p.read_transcript_file(str(store), 0)
     parsed, _ = p.parse_transcript_entries(entries, {})
-    assert len(parsed) == 2
-    assert parsed[0].content_type == "thinking"
-    assert "Let me think about this." in parsed[0].text
-    assert parsed[0].phase == "commentary"
-    assert parsed[1].content_type == "text"
-    assert parsed[1].text == "Here is the answer."
+    assert len(parsed) == 3
+    assert parsed[0].role == "user" and parsed[0].text == "hello"
+    assert parsed[1].content_type == "thinking"
+    assert "Let me think about this." in parsed[1].text
+    assert parsed[1].phase == "commentary"
+    assert parsed[2].content_type == "text"
+    assert parsed[2].text == "Here is the answer."

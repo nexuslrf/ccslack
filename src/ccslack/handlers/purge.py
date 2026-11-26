@@ -582,6 +582,9 @@ async def purge_thread(client: SlackClient, channel_id: str, parent_ts: str) -> 
         selected.append({"ts": parent_ts})  # the parent, even if not recorded
     deleted = await _delete_entries(client, channel_id, selected)
     _drop_entries(channel_id, {e["ts"] for e in selected})
+    from .messaging_pipeline import turn_threads
+
+    turn_threads.clear_channel(channel_id)
     return deleted
 
 

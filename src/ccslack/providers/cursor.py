@@ -170,6 +170,8 @@ def _clean_user_prompt(text: str) -> str:
     cleaned = text.strip()
     if "<user_query>" in cleaned:
         cleaned = cleaned.split("<user_query>", 1)[-1].strip()
+    if "</user_query>" in cleaned:
+        cleaned = cleaned.split("</user_query>", 1)[0].strip()
     if cleaned.startswith("<user_info>"):
         return ""
     return cleaned.lstrip("\n ").splitlines()[0][:60].strip()
@@ -344,6 +346,18 @@ class CursorProvider(JsonlProvider):
                 messages.extend(self._parse_assistant(entry, pending))
             elif role == "tool":
                 messages.extend(self._parse_tool(entry, pending))
+            elif role == "user":
+                content = entry.get("content")
+                text = _assistant_text_parts(content)
+                cleaned = _clean_user_prompt(text)
+                if cleaned:
+                    messages.append(
+                        AgentMessage(
+                            text=cleaned,
+                            role="user",
+                            content_type="text",
+                        )
+                    )
         return messages, pending
 
     @staticmethod

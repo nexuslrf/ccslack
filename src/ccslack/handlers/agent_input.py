@@ -89,9 +89,13 @@ async def deliver_to_agent(
     # /init), the resulting transcript activity creates the clock via
     # mark_active, so hangs are still detected.
     if not is_shell and not text.lstrip().startswith("/"):
+        from . import purge
+        from .messaging_pipeline import turn_threads
         from .polling.coordinator import mark_prompt_sent
 
         mark_prompt_sent(window_id)
+        await turn_threads.note_user_message(client, channel_id)
+        purge.bump_round(channel_id)
 
     if is_shell:
         # Marker path (preferred) only works when we have a Slack message to

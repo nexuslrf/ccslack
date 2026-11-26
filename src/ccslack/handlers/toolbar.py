@@ -459,7 +459,7 @@ def register(app: AsyncApp) -> None:
     import re as _re
 
     @app.action(_re.compile(r"^ccslack_key:.+$"))
-    async def on_key(ack, body, _client) -> None:  # noqa: ANN001
+    async def on_key(ack, body) -> None:  # noqa: ANN001
         await ack()
         await _dispatch_key(body)
 
