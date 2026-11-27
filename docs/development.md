@@ -137,7 +137,7 @@ If your feature adds an action button:
 ## Testing
 
 ```bash
-make test         # 65 unit tests, < 1 s
+make test         # 600+ unit tests, fast
 ```
 
 Test patterns:
@@ -150,8 +150,9 @@ Test patterns:
   and provides a `ccslack_dir` fixture that monkeypatches
   `CCSLACK_DIR` to a per-test `tmp_path`.
 - **Pure functions** — anything in `slack_formatting`, `slack_sender`'s
-  split, `thread_router`, `shell_capture`'s strippers, `prompt_probe`'s
-  classifier, etc. — test as plain Python functions. No mocks needed.
+- **Pure functions** — anything in `slack_formatting`, `slack_sender`'s
+  split, `thread_router`, `shell_capture`'s strippers, or the polling
+  coordinator's activity classifiers — test as plain Python functions.
 - **Async** — `asyncio_mode = "auto"` (in `pyproject.toml`), so `async
   def test_foo():` works without the `@pytest.mark.asyncio` decorator.
 

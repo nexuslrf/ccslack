@@ -365,7 +365,7 @@ the meta channel too).
 | 🚫 reaction on every message | Your user ID isn't in `ALLOWED_USERS` (or you're not a member of a bound channel) |
 | No transcript ever streams back | Claude hook not installed — `uv run ccslack hook --install` |
 | Codex Stop hook shows "invalid stop hook JSON output" | You're on an old ccslack; this was fixed by emitting `{}` on stdout. Pull latest. |
-| Live picker doesn't appear on Codex approval prompts | Check `~/.ccslack/events.jsonl` for the SessionStart event — if missing, install Codex hooks |
+| Auto-toolbar doesn't appear on a stuck agent | Check that the bound window is live and its provider is detected correctly. The toolbar opens after 2 minutes without activity; running child processes intentionally suppress it. |
 | Slack rejects `name_taken` when creating a channel | A channel with that slug already exists; ccslack auto-retries with a `-@N` suffix |
 | Channel rename fails / rate-limited | ccslack doesn't rename channels — it edits a pinned status message. If you're hitting limits, it's likely an unrelated app |
 

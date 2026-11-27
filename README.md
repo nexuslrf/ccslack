@@ -24,9 +24,9 @@ the per-feature Telegram → Slack mapping table.
 |---|---|
 | 🆕 `/ccslack new` | Spawn a private session channel + tmux window in one click. Optional opt-in to a fresh `git worktree` |
 | 🎛️ Toolbar | Provider-aware Block Kit buttons that drive the tmux TUI — arrows, Enter, Esc, Tab, Space, digits, Ctrl-C |
-| 🔔 Live picker | On every `tool_use` of `AskUserQuestion` / `ExitPlanMode` / `request_user_input`, a Block Kit picker appears in the channel, refreshes as the pane changes, and resolves when the agent moves on. Stays the newest message — if later output buries it, or a new prompt arrives, it's reposted at the bottom and the old copy deleted (so stale buttons can't drive the pane). Fallback regex prober for non-hook providers (Codex `›`-arrow approval, shell prompts) |
-| 👤 User echo | The user's own prompt echo is prefixed with a silhouette so you instantly see "what I said" vs "what the agent said" |
-| 🔧 Tool-use chain | Per-channel tool-chain detail via `/ccslack toolcalls`: `full` (call + exec result, paired into one message), `calls` (call only — exec result skipped, the **default**), or `hidden` |
+| 🔔 Auto-toolbar | Opens the provider-aware toolbar when an agent goes quiet for 2 minutes without ending its turn, with one `<!channel>` alert after 10 minutes. Agent activity and running child processes reset the timer; the final answer closes the toolbar. Slash commands open it immediately for TUI pickers. |
+| 👤 User echo | Optional prompt echo prefixed with a silhouette, controlled per channel by `/ccslack echo [on\|off]`. Off by default. |
+| 🔧 Tool-use chain | Per-channel tool-chain detail via `/ccslack toolcalls`: `full` (call + exec result, paired into one message), `calls` (call only), or `hidden` (the **default**). |
 | 📷 Screenshot | Viewport-only PNG of the pane, uploaded into the channel. Bounded size; focuses on recent ops |
 | 📋 `/ccslack history` | Paginated transcript of the last N messages in the channel |
 | ↩️ `/ccslack resume` | Block Kit list of past Claude sessions matching the channel's cwd |
@@ -41,7 +41,7 @@ the per-feature Telegram → Slack mapping table.
 | ✋ `/ccslack manual [on\|off]` | Human-first channel: plain messages stay as chat; drive the agent by @-mentioning the bot or `/ccslack run` (complementary) |
 | 📨 `/ccslack run <prompt>` | Explicitly send a prompt to the agent — the trigger for `manual` channels |
 | 🤔 `/ccslack commentary [show\|hide]` | Codex marks pre-tool-call narration as `commentary` (vs the final answer); show it with a marker or hide it so only answers + tool flows post |
-| 📊 Table render | When an agent answer contains a markdown table, offer a button to render it as a clean image (Slack renders tables poorly) |
+| 📊 Table render | Native Slack tables embedded in-place for suitably sized answers, with an optional PNG render fallback for other markdown tables |
 | 📂 Show files | When an agent's final answer names real project files (e.g. `` `src/app.py` ``, an output artifact path), offer a **Show files** button that lists exactly those files for one-tap upload — validated like `/ccslack send` (cwd-contained, no hidden/secret/gitleaks files) |
 | 👥 Channel-membership auth | Anyone you invite to a session channel can drive that session — no need to add every teammate to `ALLOWED_USERS` |
 | 🌐 Multi-host | Run sessions on several machines from one Slack app + meta channel: a router holds the Slack connection and forwards events to per-host workers over SSH. Opt-in; standalone is unchanged ([docs](docs/multi-host.md)) |
@@ -107,8 +107,8 @@ The internal port mapping lives in [`AGENT.md`](AGENT.md).
 ccslack reached feature parity with the most-used ccgram surfaces over the
 v0.0.1 development cycle. The deliberately-deferred items (shell prompt-
 marker pipeline, inter-agent messaging "swarm", Mini App dashboard) are
-documented in [`AGENT.md`](AGENT.md). 65 unit tests cover formatting,
-sender, routing, picker, shell capture, prober, auth.
+documented in [`AGENT.md`](AGENT.md). 600+ unit tests cover formatting,
+sender, routing, provider discovery, session recovery, and auth.
 
 ```bash
 make check        # ruff fmt + lint + tests (default — fast)

@@ -289,7 +289,7 @@ your input always still forwards **into** the tmux session.
 | `all` (default) | Every transcript message posts |
 | `errors` (alias `errors_only`) | Only error-like content + tool flows post |
 | `off` (alias `muted`) | Plain text suppressed; tool flows still post so the agent can progress |
-| `silent` (aliases `quiet` `none` `deaf`) | Chatter (text + tool flows) is suppressed and only the status pill updates — but a **prompt that needs your input still shows** (the live picker), so the agent never gets stuck waiting. Otherwise watch execution via [`/toolbar`](#-toolbar) + [`/screenshot`](#-screenshot). |
+| `silent` (aliases `quiet` `none` `deaf`) | Chatter (text + tool flows) is suppressed and only the status pill updates. If the agent hangs, the timeout-based auto-toolbar still appears so you can drive its TUI; otherwise watch execution via [`/toolbar`](#-toolbar) + [`/screenshot`](#-screenshot). |
 
 No arg cycles through the four modes (`all → errors → off → silent → all`).
 
@@ -581,29 +581,17 @@ Every button has `action_id="ccslack_key:<tmux-key>"` and routes to
 A separate ✖ **Close** button deletes the toolbar message and stops its
 live-text refresh.
 
-### Live picker (posted on interactive prompts)
+### Auto-toolbar (posted when an agent hangs)
 
-Triggered automatically when a `tool_use` of `AskUserQuestion` /
-`ExitPlanMode` / `request_user_input` appears in the JSONL transcript,
-**or** when the fallback regex prober detects a TUI selector in the
-pane (Codex `›`-arrow + numbered list, inline `[y/N]`).
+The toolbar opens automatically after 2 minutes without agent activity, with
+one `<!channel>` alert after 10 minutes. Transcript activity and running child
+processes reset the timer, so long scripts do not trigger a false alarm. A final
+answer closes the auto-toolbar. Slash commands also open it immediately because
+they may launch a TUI picker.
 
-Buttons:
-- ↑ ↓ ← → (arrows)
-- ⏎ Enter (primary)  ⎋ Esc  ⇥ Tab  ␣ Space  ⌫ Bksp
-- 1 2 3 4 5 (picker digits)
-- 🗑️ Dismiss (closes the picker locally without sending keys)
-
-The picker re-edits itself every 0.8 s as the pane changes. It auto-
-closes when:
-- the matching `tool_result` arrives
-- the agent's Stop hook fires
-- the tmux window dies
-- no pane change for 60 s
-- the user clicks Dismiss
-
-On close, the picker message is **deleted** (matches ccgram — no
-terminal-state stub).
+Use the toolbar's arrow / Enter / Esc / Tab / digit buttons to answer interactive
+prompts, and **+10 lines** to expand the live pane snapshot. The retired
+live-picker and prompt-probe systems are no longer used.
 
 ### Recovery banner (posted when a window dies)
 
@@ -633,13 +621,12 @@ Contained to the cwd (symlinked dirs under it are followed); meta-authorized
 users can navigate above the cwd. See `/ccslack send` for the full security
 model.
 
-### Table-render offer (posted under an agent answer containing a table)
+### Table rendering
 
-Slack renders markdown tables poorly. When a plain agent answer contains a
-GitHub-flavored table, the raw text is posted unchanged and a follow-up prompt
-offers **🖼️ Render image** / **✖ Dismiss**. Render lays the table(s) out as an
-aligned box and uploads a PNG. Controlled globally by `CCSLACK_TABLE_RENDER`
-(default on) — see [configuration](configuration.md).
+A suitably sized markdown table in a plain agent answer is embedded in-place as
+a native Slack table. Other tables post as raw text with a follow-up **🖼️ Render
+image** / **✖ Dismiss** offer; rendering uploads a PNG. Controlled globally by
+`CCSLACK_TABLE_RENDER` (default on) — see [configuration](configuration.md).
 
 ### Tool-thread Close button
 
@@ -739,7 +726,7 @@ it.
 | Inbound message → tmux | Channel membership* (chat-thread replies are never forwarded) |
 | Status-message buttons (Screenshot, Toolbar, File, Archive) | Channel membership |
 | File-browser + table-render buttons | Channel membership |
-| Live picker buttons | Channel membership |
+| Auto-toolbar key buttons | Channel membership |
 | Recovery banner buttons | Channel membership |
 | Toolbar key buttons | Channel membership |
 | `@ccslack` mention | `ALLOWED_USERS` (in meta) OR channel membership (in session channel) |

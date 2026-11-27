@@ -33,7 +33,7 @@ a Slack message, and which design decisions made these flows tractable.
                          │  │   │ └──────────┬───────────────────┘ │
                          │  │   │            ▼                     │
                          │  │   │ ┌──────────────────────────────┐ │
-                         │  │   │ │ agent CLI (writes JSONL +    │ │
+                         │  │   │ │ agent CLI (writes logs +     │ │
                          │  │   │ │ fires hook subprocess)       │ │
                          │  │   │ └──────────┬───────────────────┘ │
                          │  │   │            ▼                     │
@@ -45,7 +45,7 @@ a Slack message, and which design decisions made these flows tractable.
                          │  │   │ └──────────┬───────────────────┘ │
                          │  │   │            ▼                     │
                          │  │   │ ┌──────────────────────────────┐ │
-                         │  └───◀─│ SessionMonitor (tails JSONL) │ │
+                         │  └───◀─│ SessionMonitor (tails logs)  │ │
                          │       │ └──────────────────────────────┘ │
                          └───────│ outbound transcript routing      │
                                  └──────────────────────────────────┘
@@ -64,10 +64,10 @@ src/ccslack/
 ├── session.py                 # SessionManager — wires every store + state IO
 ├── session_*.py, window_*.py  # Stores, resolvers, audit (read-only query layer)
 ├── tmux_manager.py            # libtmux wrapper (windows, panes, send-keys, capture)
-├── session_monitor.py         # JSONL tail + hook events.jsonl reader
-├── transcript_*.py            # JSONL parsing per provider
+├── session_monitor.py         # Transcript tail + hook events.jsonl reader
+├── transcript_*.py            # Transcript parsing / incremental reads
 ├── hook.py + hooks/           # ccslack hook subprocess + payload adapters
-├── providers/                 # Claude / Codex / Gemini / Pi / Shell
+├── providers/                 # Claude / Codex / Gemini / Pi / Cursor / Shell
 ├── llm/, whisper/, tts/       # Pluggable LLM / Whisper / TTS factories
 ├── screen_buffer.py           # pyte VT100 buffer
 ├── terminal_parser.py         # ANSI → styled segments
@@ -89,8 +89,7 @@ src/ccslack/
     ├── text.py                # Slack message → tmux send-keys
     ├── status.py              # Pinned status message + Archive
     ├── screenshot.py          # 📷 Screenshot button + uploader
-    ├── toolbar.py             # 🎛️ Toolbar message + key dispatch
-    ├── interactive.py         # Live picker (tool_use-driven)
+    ├── toolbar.py             # 🎛️ Toolbar + timeout-based auto-toolbar
     ├── new_modal.py           # Block Kit modal for /ccslack new
     ├── resume.py              # /ccslack resume picker
     ├── history.py             # /ccslack history paginator
@@ -99,15 +98,15 @@ src/ccslack/
     ├── recovery.py            # Dead-window banner
     ├── ssh_prompt.py          # SSH 2FA prompt toolbar + passcode modal (router)
     ├── purge.py               # /ccslack purge + autopurge + remove buttons
-    ├── table_render.py        # markdown-table → image offer
+    ├── table_render.py        # Native Slack tables + PNG fallback
     ├── hook_events.py         # Stop / SessionEnd / StopFailure / Notification
     ├── shell_capture.py       # Pre/post pane-diff for shell sessions
     ├── worktree.py            # git worktree plumbing
-    ├── polling/               # Status polling + dead-window detection
-    │   ├── coordinator.py
-    │   └── prompt_probe.py    # Fallback regex prompt detection
-    └── messaging_pipeline/    # Outbound transcript routing
-        └── message_routing.py
+    ├── polling/               # Status polling + dead-window / hang detection
+    │   └── coordinator.py
+    └── messaging_pipeline/    # Outbound transcript + turn-thread routing
+        ├── message_routing.py
+        └── turn_threads.py
 ```
 
 ---
@@ -148,21 +147,22 @@ covering the ~25 web-API methods ccslack uses, not on the concrete
 ccgram's `TelegramClient` / `PTBTelegramClient` / `FakeTelegramClient`
 pattern.
 
-### 4. JSONL-driven outbound, hook-driven coordination
+### 4. Transcript-driven outbound, hook-driven coordination
 
 Two parallel data streams from the agent process:
 
-- **JSONL transcript** — every assistant message + tool call lands as
-  one JSON line. `SessionMonitor` tails the file (byte-offset incremental
-  reads with mtime caching). This is the primary user-visible content
-  stream.
+- **Provider transcript** — assistant messages and tool calls are appended to
+  JSONL (Claude / Codex / Gemini / Pi) or a SQLite blob store (Cursor).
+  `SessionMonitor` and the provider readers track incremental offsets.
+  This is the primary user-visible content stream.
 - **Hook events.jsonl** — `ccslack hook` subprocess (registered in
   `~/.claude/settings.json` etc.) appends one JSON line per hook event.
   `SessionMonitor` reads this too, for instant signals (SessionStart,
   Stop, Notification) that don't appear cleanly in the transcript.
 
-Bot reads both, dispatches into handlers. No live polling of the agent
-process itself — only the files it writes.
+Bot reads both and dispatches into handlers. Bounded process-tree inspection
+(`ps` / `/proc`) supplements provider detection, exact session attribution,
+and hang detection; message content still comes from the transcript files.
 
 ### 5. Tool-use ↔ tool-result pairing
 
@@ -175,32 +175,25 @@ process itself — only the files it writes.
 Channel reads as one chunked event per tool call instead of two
 disjointed messages.
 
-### 6. Live interactive picker
+### 6. Timeout-based auto-toolbar and turn threading
 
-The hardest UX problem in the bot, and the most ccgram-like piece.
+Interactive terminal work is driven through `handlers/toolbar.py`; the old
+live-picker / prompt-probe subsystem has been retired.
 
-**Detection** — three triggers:
-1. **JSONL `tool_use`** of `AskUserQuestion` / `ExitPlanMode` /
-   `request_user_input` — instant, exact, provider-uniform. Wired in
-   `message_routing`.
-2. **Claude `Notification` hook** — for permission requests that don't
-   show up in JSONL until *after* the user decides. Wired in
-   `hook_events`.
-3. **Pane regex fallback** — `polling/prompt_probe.py` detects selector
-   glyphs `❯ ▶ › →` + numbered choices, or inline `[y/N]`. Used for
-   Codex's exec-approval prompt (purely TUI, no JSONL signal) and for
-   shell sessions.
+**Auto-toolbar lifecycle** — `polling/coordinator.py`:
+- A user prompt starts a hang clock; transcript activity resets it.
+- Running child processes on the pane's foreground TTY also reset it, so long
+  builds and scripts are not mistaken for a stuck agent.
+- After 2 minutes without activity the toolbar opens; after 10 minutes one
+  `<!channel>` alert posts. A final answer ends the turn and closes it.
+- Slash commands open the toolbar immediately because they may launch a TUI
+  picker that needs arrow keys / Enter / Esc.
 
-**Lifecycle** — `handlers/interactive.py`:
-- One picker per channel (`_active: dict[channel_id, InteractiveSession]`).
-- Posts a Block Kit message with arrow / control / digit / Dismiss
-  buttons; key buttons reuse the toolbar's `ccslack_key:*` action
-  handler.
-- Background refresh task captures the pane every 0.8 s, hashes,
-  `chat.update`s only when content changed.
-- Closes (deletes the message — no terminal-state stub) on: matching
-  tool_result, agent Stop, dead window, idle timeout, user dismiss,
-  superseded by a new tool_use.
+**Turn threading** — `messaging_pipeline/turn_threads.py` groups each turn's
+tool calls, results, thinking, and commentary under one Slack thread parent.
+A new user message or Stop/final-answer signal closes the turn; purging its
+parent clears the in-memory turn state so later replies never target a deleted
+thread.
 
 ### 7. Viewport-only screenshots
 
@@ -281,9 +274,9 @@ Full design + setup: [multi-host.md](multi-host.md).
 ## Test strategy
 
 - **Unit** (`tests/ccslack/`) — `FakeSlackClient` + `monkeypatch` for env
-  vars. No real Slack, no real tmux. 65 tests cover formatting, sender,
-  routing, picker, shell capture, prober, auth, slash-command
-  validation, kill resolver, thread router.
+  vars. No real Slack, no real tmux. 600+ tests cover formatting, sender,
+  routing, provider discovery, turn threading, shell capture, auth,
+  slash-command validation, and recovery.
 - **Integration** (intentionally not present yet) — would need a Bolt
   request fake to replay event payloads.
 - **E2E** (intentionally not present) — would spin up real tmux + real
@@ -303,13 +296,13 @@ make check        # fmt + lint + test
 | You want to … | Open file |
 |---|---|
 | Add a new slash subcommand | `handlers/meta.py` — `on_slash_command` dispatch |
-| Add a new Block Kit button | The relevant handler (status, toolbar, interactive, recovery), register the action |
+| Add a new Block Kit button | The relevant handler (status, toolbar, recovery), register the action |
 | Support a new agent provider | `providers/registry.py` + new `AgentProvider` impl + hook adapter |
 | Customise message formatting | `slack_formatting.py` (Block Kit) + `message_routing._decorate` (per-content-type) |
 | Tune polling cadence | `handlers/polling/coordinator.py` |
 | Add a new env knob | `config.py` + document in `docs/configuration.md` |
 | Add a hook event type | `hook.py` + `handlers/hook_events.py` |
-| Wire a new picker shape | `handlers/interactive.py` — `_build_blocks` + `_button_rows` |
+| Tune auto-toolbar / turn threading | `polling/coordinator.py` + `messaging_pipeline/turn_threads.py` |
 
 Most additions live entirely in `handlers/`; the core (providers,
 tmux, transcripts, hooks) is intentionally provider-agnostic and rarely
