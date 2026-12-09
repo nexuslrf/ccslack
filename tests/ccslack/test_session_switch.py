@@ -148,3 +148,32 @@ def test_set_and_clear_switch_pending():
     store.clear_session_switch_pending("@11")
     assert state.session_switch_from == ""
     assert state.session_switch_at == 0.0
+
+
+@pytest.mark.asyncio
+async def test_reconcile_clears_completed_switch_pending(monkeypatch):
+    from ccslack.session_lifecycle import session_lifecycle
+    from ccslack.session_monitor import SessionMonitor
+    from ccslack.thread_router import thread_router
+    from ccslack.window_state_store import window_store
+
+    old_map = {"@19": {"session_id": "session-old"}}
+    new_map = {"@19": {"session_id": "session-new"}}
+    session_lifecycle.initialize(old_map)
+    thread_router.bind_channel("C19", "@19", window_name="test")
+    state = window_store.get_window_state("@19")
+    state.session_id = "session-old"
+    window_store.set_session_switch_pending("@19")
+    assert state.session_switch_from == "session-old"
+
+    monitor = SessionMonitor()
+
+    async def _new_map():
+        return new_map
+
+    monkeypatch.setattr(monitor, "_load_current_session_map", _new_map)
+    await monitor._detect_and_cleanup_changes()
+
+    assert state.session_switch_from == ""
+    assert state.session_switch_at == 0.0
+    session_lifecycle.initialize({})

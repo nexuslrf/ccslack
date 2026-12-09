@@ -335,9 +335,15 @@ class SessionMonitor:
         # session_monitor; hoisting forms a startup cycle.
         # Lazy: proxies wired by SessionManager constructor
         from .thread_router import thread_router
+        from .window_state_store import window_store
 
         for window_id, details in result.changed_windows.items():
+            # A SessionStart-driven switch is authoritative. Clear any pending
+            # hookless switch flag before the next discovery tick so an older
+            # transcript cannot switch the window back to the previous session.
+            window_store.clear_session_switch_pending(window_id)
             if not thread_router.has_window(window_id):
+                adoption_windows[window_id] = details
                 adoption_windows[window_id] = details
 
         if adoption_windows:
