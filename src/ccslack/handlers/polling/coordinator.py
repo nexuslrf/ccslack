@@ -56,6 +56,8 @@ def mark_active(window_id: str) -> None:
     absent (covers prompts typed in the terminal, not just Slack-forwarded
     ones) and reset it. The clock clears on final_answer via end_turn; if
     output stops for _HANGING_THRESHOLD_SECS, the toolbar auto-opens.
+    Activity does NOT re-arm the extended @channel alert in the same turn;
+    only a new user prompt or completed turn starts a fresh alert cycle.
     """
     now = time.monotonic()
     _last_activity[window_id] = now
@@ -63,8 +65,8 @@ def mark_active(window_id: str) -> None:
     if entry is None:
         _auto_toolbar[window_id] = (now, False, False)
     else:
-        _clock, opened, _notified = entry
-        _auto_toolbar[window_id] = (now, opened, False)
+        _clock, opened, notified = entry
+        _auto_toolbar[window_id] = (now, opened, notified)
 
 
 def mark_agent_stuck(window_id: str) -> None:
@@ -77,7 +79,8 @@ def mark_agent_stuck(window_id: str) -> None:
     """
     entry = _auto_toolbar.get(window_id)
     opened = entry[1] if entry is not None else False
-    _auto_toolbar[window_id] = (time.monotonic(), opened, False)
+    notified = entry[2] if entry is not None else False
+    _auto_toolbar[window_id] = (time.monotonic(), opened, notified)
 
 
 def mark_prompt_sent(window_id: str) -> None:
@@ -331,14 +334,14 @@ async def _check_auto_toolbar(
     # Reset if the agent has produced recent output (it's working, not hanging).
     last_activity = _last_activity.get(window_id)
     if last_activity is not None and (now - last_activity) < IDLE_DECAY_SECONDS:
-        # Agent is active — reset the hang timer but keep toolbar state.
-        _auto_toolbar[window_id] = (now, toolbar_opened, False)
+        # Agent is active — reset the hang timer but preserve alert state.
+        _auto_toolbar[window_id] = (now, toolbar_opened, hang_notified)
         return
 
     # Reset if the agent's process is actively executing child processes
     # (e.g. bash commands, python scripts, builds) — it's working, not hanging.
     if pane_tty and _has_active_child_processes(pane_tty):
-        _auto_toolbar[window_id] = (now, toolbar_opened, False)
+        _auto_toolbar[window_id] = (now, toolbar_opened, hang_notified)
         return
 
     if elapsed < _HANGING_THRESHOLD_SECS:

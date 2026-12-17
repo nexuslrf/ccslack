@@ -61,13 +61,12 @@ async def test_active_child_processes_resets_hang_timer(monkeypatch):
     # Simulate a hang that opened the toolbar.
     c, _o, _n = coord._auto_toolbar["@1"]
     coord._auto_toolbar["@1"] = (c, True, True)
-    # New activity: clock resets, opened stays (user may still drive it),
-    # notified resets so a LATER hang can @channel again.
+    # New activity resets the clock but not the one-per-turn alert state.
     coord.mark_active("@1")
     clock, opened, notified = coord._auto_toolbar["@1"]
     assert clock >= c
     assert opened is True
-    assert notified is False
+    assert notified is True
 
 
 def test_mark_agent_stuck_creates_clock():
@@ -86,6 +85,24 @@ def test_mark_agent_stuck_keeps_open_toolbar():
     coord.mark_agent_stuck("@2")
     _, opened, _ = coord._auto_toolbar["@2"]
     assert opened is True
+
+
+@pytest.mark.asyncio
+async def test_extended_alert_not_rearmed_by_agent_activity():
+    import time
+    from ccslack.slack_client import FakeSlackClient
+
+    now = time.monotonic()
+    client = FakeSlackClient()
+    coord._auto_toolbar["@1"] = (now - 700.0, True, True)
+    await coord._check_auto_toolbar(client, "C1", "@1", now)
+    assert client.call_count("chat_postMessage") == 0
+
+    # A new user prompt starts a fresh alert cycle.
+    coord.mark_prompt_sent("@1")
+    _clock, opened, notified = coord._auto_toolbar["@1"]
+    assert opened is False
+    assert notified is False
 
 
 def test_stuck_pane_regex_matches_approval_chrome():
