@@ -228,7 +228,8 @@ session's cwd to the channel. Four modes, auto-detected from the argument:
 | Argument | Mode | Behaviour |
 |---|---|---|
 | *(none)* | **browser** | Opens an interactive file browser rooted at the cwd — tap a 📁 folder to descend, a file to send it, ✖ **Close** to dismiss. Navigation is contained to the cwd. |
-| `docs/arch.png` | exact path | Upload that file (relative to cwd; absolute paths must be inside cwd unless you're meta-authorized — see below). |
+| `docs/arch.png` | exact file | Upload that file (relative to cwd; absolute paths must be inside cwd unless you're meta-authorized — see below). |
+| `docs/` | exact directory | Open the interactive browser at that folder; then click files to upload them. |
 | `*.png`, `report-??.csv` | glob | `fnmatch` over filenames in the cwd tree. |
 | `arch` | substring | Case-insensitive filename search in the cwd tree. |
 

@@ -119,6 +119,22 @@ async def test_send_no_arg_opens_browser(tree: Path):
 
 
 @pytest.mark.asyncio
+async def test_send_directory_opens_browser_at_directory(tree: Path):
+    session_manager.set_window_provider("@1", "claude", cwd=str(tree))
+    thread_router.bind_channel("C1", "@1", window_name="proj")
+    client = FakeSlackClient()
+
+    await handle_send(client, "C1", "U1", "docs")
+
+    eph = client.last_call("chat_postEphemeral")
+    assert eph is not None
+    ids = _action_ids(eph.kwargs["blocks"])
+    assert "ccslack_send_browse:up" in ids
+    values = [e["value"] for e in _elements(eph.kwargs["blocks"])]
+    assert str((tree / "docs" / "arch.png").resolve()) in values
+
+
+@pytest.mark.asyncio
 async def test_dispatch_browse_replaces_original(tree: Path, monkeypatch):
     monkeypatch.setattr("ccslack.handlers.auth.is_authorized", lambda *_a, **_k: True)
     session_manager.set_window_provider("@2", "claude", cwd=str(tree))

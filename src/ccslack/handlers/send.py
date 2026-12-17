@@ -197,6 +197,11 @@ async def handle_send(
     candidate = Path(raw_path).expanduser()
     if not candidate.is_absolute():
         candidate = cwd / candidate
+    if not is_pattern and candidate.is_dir():
+        await _post_browser(
+            client, channel_id, user_id, candidate, cwd, allow_outside=allow_outside
+        )
+        return
     if not is_pattern and candidate.is_file():
         await _upload_one(
             client, channel_id, user_id, candidate, cwd, allow_outside=allow_outside
