@@ -56,6 +56,15 @@ def _final(text: str = "Done — build succeeded.") -> NewMessage:
     )
 
 
+def _partial(text: str = "Progress so far — still working.") -> NewMessage:
+    return NewMessage(
+        session_id="s1",
+        text=text,
+        is_complete=True,
+        content_type="text",
+        phase="partial_answer",
+    )
+
 # ── codex parse captures the phase ─────────────────────────────────────────
 
 
@@ -74,6 +83,14 @@ def test_codex_agent_message_carries_commentary_phase():
             "type": "event_msg",
             "payload": {
                 "type": "agent_message",
+                "message": "progress so far",
+                "phase": "partial_answer",
+            },
+        },
+        {
+            "type": "event_msg",
+            "payload": {
+                "type": "agent_message",
                 "message": "here is the answer",
                 "phase": "final_answer",
             },
@@ -82,6 +99,7 @@ def test_codex_agent_message_carries_commentary_phase():
     msgs, _ = p.parse_transcript_entries(entries, {})
     by_phase = {m.phase: m.text for m in msgs if m.content_type == "text"}
     assert by_phase["commentary"] == "checking things"
+    assert by_phase["partial_answer"] == "progress so far"
     assert by_phase["final_answer"] == "here is the answer"
 
 
@@ -239,6 +257,28 @@ async def test_commentary_posts_under_thread_final_answer_stays_flat():
     assert commentary.kwargs.get("thread_ts") == "111.1"  # commentary threaded
     assert final.kwargs.get("thread_ts") is None  # final answer stays flat
 
+
+@pytest.mark.asyncio
+async def test_partial_answer_posts_flat_without_closing_turn():
+    _bind("C1", "@1")
+    _routed("@1")
+    client = FakeSlackClient()
+    client.returns["chat_postMessage"] = {"ok": True, "ts": "111.1"}
+
+    await handle_new_message(_commentary("First, checking the repo."), client)
+    await handle_new_message(_partial("Progress so far — still working."), client)
+
+    partial = next(
+        p
+        for p in client.calls
+        if p.method == "chat_postMessage"
+        and "Progress so far" in (p.kwargs.get("text") or "")
+    )
+    assert partial.kwargs.get("thread_ts") is None
+    assert turn_threads.has_active_turn("C1") is True
+
+    await handle_new_message(_final("Here is the answer."), client)
+    assert turn_threads.has_active_turn("C1") is False
 
 @pytest.mark.asyncio
 async def test_commentary_not_threaded_when_tool_threading_off():

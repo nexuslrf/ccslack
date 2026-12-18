@@ -373,10 +373,16 @@ async def _route_to_channel(
 
         await _safe_offer(maybe_offer_file_refs, "file refs", client, channel_id, text)
 
-    # No-hooks turn-end signal: the agent's final answer closes the thread.
+    # No-hooks turn-end signal: only a final answer closes the thread. Codex
+    # partial_answer stays in the main channel WITHOUT ending the turn — more
+    # work is expected before the actual final answer.
     # The Stop hook also calls end_turn (idempotent), so this is just a
     # backstop for providers / setups without hooks.
-    if msg.role != "user" and msg.content_type == "text" and msg.phase != "commentary":
+    if (
+        msg.role != "user"
+        and msg.content_type == "text"
+        and msg.phase not in ("commentary", "partial_answer")
+    ):
         await turn_threads.end_turn(client, channel_id)
 
     # Flip status to "active" whenever the agent is producing output. The Stop
