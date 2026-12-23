@@ -478,8 +478,8 @@ class SessionMonitor:
                 continue
             if event is None:
                 continue
-            if state and state.session_id == event.session_id:
-                continue  # already tracking this session — no change
+            if state and state.session_id == event.session_id and rediscovery:
+                continue  # already mapped to this session — no change
             # In rediscovery mode (session_id already set), never auto-switch.
             # A new session created elsewhere (e.g. remote terminal) should not
             # hijack a bound window. Switching only happens after the user does

@@ -225,3 +225,54 @@ async def test_missing_session_map_entry_allows_initial_discovery(monkeypatch):
     await SessionMonitor()._discover_hookless_sessions([window])
     assert provider.calls[-1]["max_age"] == monitor_mod._HOOKLESS_REDISCOVERY_MAX_AGE
     assert provider.calls[-1]["min_mtime"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_missing_session_map_entry_rebinds_same_session(monkeypatch):
+    from types import SimpleNamespace
+    import ccslack.session_monitor as monitor_mod
+    from ccslack.providers.base import SessionStartEvent
+    from ccslack.session_monitor import SessionMonitor
+    from ccslack.thread_router import thread_router
+    from ccslack.window_state_store import window_store
+
+    event = SessionStartEvent(
+        session_id="session-current",
+        cwd="/x",
+        transcript_path="/tmp/session-current.jsonl",
+        window_key="@1",
+    )
+
+    class _Provider:
+        capabilities = SimpleNamespace(supports_hookless_discovery=True, name="codex")
+
+        def discover_transcript(self, cwd, window_key, **kwargs):
+            return event
+
+    provider = _Provider()
+    written = []
+    monkeypatch.setattr(
+        monitor_mod, "get_provider_for_window", lambda *_a, **_k: provider
+    )
+    monkeypatch.setattr(
+        "ccslack.session_map.session_map_sync.get_session_map_window_ids",
+        lambda: set(),
+    )
+    monkeypatch.setattr(
+        "ccslack.session_map.session_map_sync.register_hookless_session",
+        lambda *_a: None,
+    )
+    monkeypatch.setattr(
+        "ccslack.session_map.session_map_sync.write_hookless_session_map",
+        lambda window_id, session_id, *_a: written.append((window_id, session_id)),
+    )
+    window_store.window_states.clear()
+    thread_router.reset()
+    thread_router.bind_channel("C1", "@1", window_name="test")
+    state = window_store.get_window_state("@1")
+    state.provider_name = "codex"
+    state.session_id = "session-current"
+    state.created_at = 123.0
+    window = SimpleNamespace(window_id="@1", cwd="/x", pane_tty="")
+    await SessionMonitor()._discover_hookless_sessions([window])
+    assert written == [("@1", "session-current")]
