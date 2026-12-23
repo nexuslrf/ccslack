@@ -177,3 +177,51 @@ async def test_reconcile_clears_completed_switch_pending(monkeypatch):
     assert state.session_switch_from == ""
     assert state.session_switch_at == 0.0
     session_lifecycle.initialize({})
+
+
+@pytest.mark.asyncio
+async def test_missing_session_map_entry_allows_initial_discovery(monkeypatch):
+    from types import SimpleNamespace
+    import ccslack.session_monitor as monitor_mod
+    from ccslack.session_monitor import SessionMonitor
+    from ccslack.thread_router import thread_router
+    from ccslack.window_state_store import window_store
+
+    class _Provider:
+        def __init__(self):
+            self.capabilities = SimpleNamespace(
+                supports_hookless_discovery=True, name="codex"
+            )
+            self.calls = []
+
+        def discover_transcript(self, cwd, window_key, **kwargs):
+            self.calls.append(kwargs)
+            return None
+
+    provider = _Provider()
+    monkeypatch.setattr(
+        monitor_mod, "get_provider_for_window", lambda *_a, **_k: provider
+    )
+    window_store.window_states.clear()
+    thread_router.reset()
+    thread_router.bind_channel("C1", "@1", window_name="test")
+    state = window_store.get_window_state("@1")
+    state.provider_name = "codex"
+    state.session_id = "session-current"
+    state.created_at = 123.0
+    monkeypatch.setattr(
+        "ccslack.session_map.session_map_sync.get_session_map_window_ids",
+        lambda: set(),
+    )
+    window = SimpleNamespace(window_id="@1", cwd="/x", pane_tty="")
+    await SessionMonitor()._discover_hookless_sessions([window])
+    assert provider.calls[-1]["max_age"] is None
+    assert provider.calls[-1]["min_mtime"] == 123.0
+
+    monkeypatch.setattr(
+        "ccslack.session_map.session_map_sync.get_session_map_window_ids",
+        lambda: {"@1"},
+    )
+    await SessionMonitor()._discover_hookless_sessions([window])
+    assert provider.calls[-1]["max_age"] == monitor_mod._HOOKLESS_REDISCOVERY_MAX_AGE
+    assert provider.calls[-1]["min_mtime"] == 0.0

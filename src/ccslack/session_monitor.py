@@ -388,6 +388,7 @@ class SessionMonitor:
         from .thread_router import thread_router
         from .window_state_store import window_store
 
+        mapped_window_ids = session_map_sync.get_session_map_window_ids()
         for window in all_windows:
             window_id = window.window_id
             if not thread_router.has_window(window_id):
@@ -399,12 +400,17 @@ class SessionMonitor:
             caps = provider.capabilities
             if not caps.supports_hookless_discovery:
                 continue
-            # When re-discovering (a session is already tracked), raise the
+            # Rediscovery is guarded only when a session_map entry exists.
+            # If a stale/dead window's entry disappeared, allow initial discovery
+            # to recreate it even though window_state still names the session.
+            # When re-discovering (a session is already mapped), raise the
             # provider's default 120 s age cap to 24 h so we can find a
             # session that has been idle but is still the correct one.
             # Unlimited (0) is intentionally avoided: it lets ancient sessions
             # surface and causes multiple same-cwd windows to race.
-            rediscovery = bool(state and state.session_id)
+            rediscovery = bool(
+                state and state.session_id and window_id in mapped_window_ids
+            )
             # Session-switch signal: when the user sends /resume (or /fork,
             # /clone, /import) from Slack, agent_input sets a transient flag
             # on the window state. While the flag is active, discovery runs
