@@ -215,7 +215,7 @@ async def test_missing_session_map_entry_allows_initial_discovery(monkeypatch):
     )
     window = SimpleNamespace(window_id="@1", cwd="/x", pane_tty="")
     await SessionMonitor()._discover_hookless_sessions([window])
-    assert provider.calls[-1]["max_age"] is None
+    assert provider.calls[-1]["max_age"] == monitor_mod._HOOKLESS_REDISCOVERY_MAX_AGE
     assert provider.calls[-1]["min_mtime"] == 123.0
 
     monkeypatch.setattr(

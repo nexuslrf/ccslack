@@ -465,7 +465,7 @@ class SessionMonitor:
                         window_id,
                         **{
                             "max_age": _HOOKLESS_REDISCOVERY_MAX_AGE
-                            if rediscovery
+                            if state and state.session_id
                             else None,
                             "exclude": claimed_by_others,
                             "min_mtime": created_at if not rediscovery else 0.0,
