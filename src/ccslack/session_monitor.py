@@ -28,6 +28,7 @@ from .event_reader import read_new_events
 from .idle_tracker import IdleTracker
 from .monitor_state import MonitorState
 from .providers import get_provider_for_window, registry  # noqa: F401 (used by test patches)
+from .providers.base import SessionStartEvent
 from .session_map import parse_session_map
 from .session_lifecycle import session_lifecycle
 from .tmux_manager import tmux_manager
@@ -370,6 +371,68 @@ class SessionMonitor:
 
         return result.current_map
 
+    @staticmethod
+    async def _discover_window_event(
+        provider: Any,
+        window: Any,
+        window_id: str,
+        state: Any,
+        *,
+        rediscovery: bool,
+        is_mapped: bool,
+        switch_from: str,
+        claimed_by_others: frozenset[str],
+        created_at: float,
+    ) -> tuple[SessionStartEvent | None, bool]:
+        """Resolve a window's active session via 3-tier attribution.
+
+        Returns ``(event, from_pane)`` where ``from_pane=True`` means the match
+        came from exact process-tree inspection on this pane's TTY.
+        """
+        pane_tty = getattr(window, "pane_tty", "") or ""
+        if pane_tty and hasattr(provider, "discover_session_for_pane"):
+            pane_event = await asyncio.to_thread(
+                provider.discover_session_for_pane, window.cwd, pane_tty
+            )
+            if pane_event is not None:
+                return pane_event, True
+
+        if (
+            state
+            and state.session_id
+            and not is_mapped
+            and not switch_from
+            and state.session_id not in claimed_by_others
+            and hasattr(provider, "resolve_session_transcript")
+        ):
+            transcript = await asyncio.to_thread(
+                provider.resolve_session_transcript, state.session_id, window.cwd
+            )
+            if transcript:
+                return (
+                    SessionStartEvent(
+                        session_id=state.session_id,
+                        cwd=window.cwd,
+                        transcript_path=transcript,
+                        window_key=window_id,
+                    ),
+                    False,
+                )
+
+        event = await asyncio.to_thread(
+            provider.discover_transcript,
+            window.cwd,
+            window_id,
+            **{
+                "max_age": _HOOKLESS_REDISCOVERY_MAX_AGE
+                if state and state.session_id
+                else None,
+                "exclude": claimed_by_others,
+                "min_mtime": created_at if not rediscovery else 0.0,
+            },
+        )
+        return event, False
+
     async def _discover_hookless_sessions(self, all_windows: list[Any]) -> None:
         """Discover sessions for hookless providers (Codex) and register them.
 
@@ -443,34 +506,24 @@ class SessionMonitor:
             # no session yet (initial binding).
             created_at = getattr(state, "created_at", 0.0) if state else 0.0
 
-            # Primary attribution: use the process tree (pane → agent →
-            # session) for exact matching. This definitively distinguishes
-            # the ccslack-managed session from regular-terminal sessions
-            # in the same cwd. Falls back to discover_transcript if the
-            # provider doesn't implement it or it returns None.
-            event = None
+            # Tier 1: exact process-tree attribution (pane → agent → session).
+            # Tier 2: direct repair of a missing session_map entry via the window's
+            #         remembered session_id (no cwd/mtime guessing).
+            # Tier 3: heuristic cwd+mtime fallback (guarded against hijacking).
+            event: SessionStartEvent | None = None
+            from_pane = False
             try:
-                if hasattr(provider, "discover_session_for_pane"):
-                    pane_tty = getattr(window, "pane_tty", "") or ""
-                    if pane_tty:
-                        event = await asyncio.to_thread(
-                            provider.discover_session_for_pane,
-                            window.cwd,
-                            pane_tty,
-                        )
-                if event is None:
-                    event = await asyncio.to_thread(
-                        provider.discover_transcript,
-                        window.cwd,
-                        window_id,
-                        **{
-                            "max_age": _HOOKLESS_REDISCOVERY_MAX_AGE
-                            if state and state.session_id
-                            else None,
-                            "exclude": claimed_by_others,
-                            "min_mtime": created_at if not rediscovery else 0.0,
-                        },
-                    )
+                event, from_pane = await self._discover_window_event(
+                    provider,
+                    window,
+                    window_id,
+                    state,
+                    rediscovery=rediscovery,
+                    is_mapped=window_id in mapped_window_ids,
+                    switch_from=switch_from,
+                    claimed_by_others=claimed_by_others,
+                    created_at=created_at,
+                )
             except Exception:
                 logger.exception(
                     "Error discovering hookless session for window %s", window_id
@@ -480,27 +533,12 @@ class SessionMonitor:
                 continue
             if state and state.session_id == event.session_id and rediscovery:
                 continue  # already mapped to this session — no change
-            # In rediscovery mode (session_id already set), never auto-switch.
-            # A new session created elsewhere (e.g. remote terminal) should not
-            # hijack a bound window. Switching only happens after the user does
-            # /resume, which clears session_id → rediscovery becomes False.
-            #
-            # Exception 1: when a session-switch flag is active (switch_from is
-            # set), rediscovery is already False, so this guard is skipped and
-            # the switch proceeds. But if the discovered session is the SAME
-            # as the one we're switching from, keep waiting (user is still
-            # navigating the picker).
-            #
-            # Never auto-switch a bound session. The stale-transcript
-            # heuristic (any fresher same-cwd transcript wins) hijacked
-            # external/nested sessions (claude extension sessions, parallel
-            # terminals) every time the bound agent paused — cwd-based
-            # attribution cannot distinguish "my agent branched" from
-            # "someone else's session in the same dir". Rebinding is now
-            # explicit only: a SessionStart hook for this window (the
-            # authoritative signal), the /resume switch flag, or the
-            # /ccslack attach picker.
-            if rediscovery:
+            # Heuristic cwd/mtime discovery must NEVER auto-switch a mapped window —
+            # sibling terminals or extensions in the same cwd would hijack it.
+            # Exact process-tree attribution (from_pane=True: cmdline flags, open
+            # Cursor store.db FD, or exact creation-time match) IS allowed to
+            # auto-attach when the live pane's process switched sessions.
+            if rediscovery and not from_pane:
                 continue
             if switch_from and event.session_id == switch_from:
                 continue  # picker still open — keep tailing the old session
@@ -521,7 +559,8 @@ class SessionMonitor:
             # as the min_mtime floor (not the original window creation).
             if switch_from:
                 window_store.clear_session_switch_pending(window_id)
-                state.created_at = time.time()
+                if state is not None:
+                    state.created_at = time.time()
             # Log the switch (here, after all guards pass) so the log isn't
             # spammed by already_claimed rejections every tick.
             session_map_sync.register_hookless_session(

@@ -386,7 +386,7 @@ def register(app: AsyncApp) -> None:
             # Lazy: resume pulls session resolver + tmux.
             from .resume import handle_resume
 
-            await handle_resume(client, channel_id, user_id)
+            await handle_resume(client, channel_id, user_id, args)
             return
 
         if sub == "panes":
@@ -1632,7 +1632,14 @@ async def _handle_attach(
 
     cwd = window.cwd or ""
     pane_cmd = window.pane_current_command or ""
+    pane_tty = getattr(window, "pane_tty", "") or ""
     provider_name = detect_provider_from_command(pane_cmd)
+    if not provider_name and pane_tty:
+        from ..providers.process_detection import detect_provider_from_tty
+
+        detected = await detect_provider_from_tty(pane_tty)
+        if detected and detected != "shell":
+            provider_name = detected
 
     # ``/ccslack attach list`` → session picker. When many sessions share the
     # cwd (extension sessions, parallel terminals, agents-UI background
@@ -1674,15 +1681,28 @@ async def _handle_attach(
         return
 
     # Primary: process-tree attribution (pane → agent → session).
-    # Falls back to cwd-based discovery if the provider doesn't implement it.
+    # Falls back to cwd-based discovery (unclaimed, no age cap) when process
+    # attribution returns None.
     event = None
-    pane_tty = getattr(window, "pane_tty", "") or ""
     if pane_tty and hasattr(provider, "discover_session_for_pane"):
         event = await asyncio.to_thread(
             provider.discover_session_for_pane, cwd, pane_tty
         )
     if event is None:
-        event = await asyncio.to_thread(provider.discover_transcript, cwd, window_id)
+        claimed_by_others = frozenset(
+            ws.session_id
+            for other_wid, ws in window_store.window_states.items()
+            if other_wid != window_id
+            and ws.session_id
+            and thread_router.has_window(other_wid)
+        )
+        event = await asyncio.to_thread(
+            provider.discover_transcript,
+            cwd,
+            window_id,
+            max_age=0,
+            exclude=claimed_by_others,
+        )
     if event is None:
         await _post_ephemeral(
             client.chat_postEphemeral,
@@ -1823,9 +1843,14 @@ def _register_attach_pick_action(app) -> None:  # noqa: ANN001
         from ..providers import get_provider_for_window
         from ..session_map import session_map_sync
 
+        live = await tmux_manager.find_window_by_id(window_id)
         view = session_manager.view_window(window_id)
-        cwd = (view.cwd if view else "") or ""
+        cwd = ((live.cwd if live else "") or (view.cwd if view else "")) or ""
         provider_name = (view.provider_name if view else "") or ""
+        if not provider_name and live is not None:
+            from ..providers import detect_provider_from_command
+
+            provider_name = detect_provider_from_command(live.pane_current_command or "")
         provider = get_provider_for_window(window_id, provider_name=provider_name)
         transcript = await asyncio.to_thread(
             provider.resolve_session_transcript, session_id, cwd
@@ -1852,6 +1877,9 @@ def _register_attach_pick_action(app) -> None:  # noqa: ANN001
             )
         except OSError:
             logger.exception("attach pick: session_map write failed for %s", window_id)
+        window_store.clear_session_switch_pending(window_id)
+        if provider_name:
+            session_manager.set_window_provider(window_id, provider_name, cwd=cwd)
         await _post_ephemeral(
             client.chat_postEphemeral,
             channel=channel_id,
@@ -3334,6 +3362,17 @@ def register_relaunch_actions(app) -> None:  # noqa: ANN001
 
         _ws.clear_window_session(window_id)
         _sms.clear_session_map_entry(window_id)
+        # Allow hookless discovery to attach to a continued/resumed transcript
+        # older than the relaunch timestamp (min_mtime=0), while a fresh launch
+        # only matches transcripts newer than now.
+        import time as _time
+
+        is_continue = any(
+            flag in full_cmd
+            for flag in ("--continue", "resume ", "--resume", "--session")
+        )
+        if window_id in _ws.window_states:
+            _ws.window_states[window_id].created_at = 0.0 if is_continue else _time.time()
 
         await tmux_manager.send_keys(window_id, full_cmd, literal=False, enter=True)
 

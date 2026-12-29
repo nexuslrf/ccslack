@@ -624,6 +624,85 @@ def _collect_codex_sessions(sessions_dir: Path) -> list[tuple[float, Path]]:
     return result
 
 
+_CODEX_DISCOVERY_SCAN_LIMIT = 100
+
+
+def _extract_codex_resume_id(cmdline: str) -> str:
+    """Extract explicit session id from ``codex ... resume <session_id>``."""
+    import shlex
+
+    try:
+        tokens = shlex.split(cmdline)
+    except ValueError:
+        return ""
+    for i, tok in enumerate(tokens):
+        if tok != "resume":
+            continue
+        j = i + 1
+        while j < len(tokens):
+            arg = tokens[j]
+            if arg in ("--last", "--all"):
+                return ""
+            if arg in ("-c", "--config", "-m", "--model", "-C", "--cd"):
+                j += 2
+                continue
+            if arg.startswith("-"):
+                j += 1
+                continue
+            if RESUME_ID_RE.match(arg):
+                return arg
+            return ""
+    return ""
+
+
+def _codex_session_created_time(fpath: Path, meta: dict[str, Any]) -> float:
+    """Parse session creation timestamp (UTC epoch) from ``session_meta``."""
+    from datetime import datetime, timezone
+
+    raw_ts = meta.get("timestamp")
+    if isinstance(raw_ts, str) and raw_ts:
+        iso = raw_ts[:-1] + "+00:00" if raw_ts.endswith("Z") else raw_ts
+        try:
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            pass
+    try:
+        return fpath.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _read_codex_first_prompt(fpath: Path) -> str:
+    """Read a short preview of the first real user prompt in a Codex JSONL."""
+    try:
+        with open(fpath, encoding="utf-8") as f:
+            for _ in range(80):
+                line = f.readline()
+                if not line:
+                    break
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if entry.get("type") != "response_item":
+                    continue
+                payload = entry.get("payload")
+                if not isinstance(payload, dict) or payload.get("role") != "user":
+                    continue
+                text = _extract_text_blocks(payload.get("content", "")).strip()
+                if not text or text.startswith(_CODEX_SYSTEM_TAGS):
+                    continue
+                first_line = text.splitlines()[0].strip()
+                if first_line:
+                    return first_line[:60]
+    except OSError:
+        pass
+    return ""
+
+
 def _closest_codex_transcript_to(
     cwd: str, proc_start: float, *, max_delta: float = 60.0
 ) -> Path | None:
@@ -635,16 +714,19 @@ def _closest_codex_transcript_to(
     worktrees_root = Path.home() / ".codex" / "worktrees"
     best_path: Path | None = None
     best_delta = float("inf")
-    for mtime, fpath in _collect_codex_sessions(sessions_dir)[:20]:
-        if mtime < proc_start - 5.0:
-            continue
+    for _mtime, fpath in _collect_codex_sessions(sessions_dir)[
+        :_CODEX_DISCOVERY_SCAN_LIMIT
+    ]:
         meta = _read_codex_session_meta(fpath)
         if not meta or not _is_primary_codex_session(meta):
             continue
         file_cwd = meta.get("cwd", "")
         if file_cwd and not _cwd_matches(file_cwd, resolved_cwd, worktrees_root):
             continue
-        delta = abs(mtime - proc_start)
+        created = _codex_session_created_time(fpath, meta)
+        if created <= 0 or created < proc_start - 5.0:
+            continue
+        delta = abs(created - proc_start)
         if delta < best_delta:
             best_delta = delta
             best_path = fpath
@@ -906,7 +988,7 @@ class CodexProvider(JsonlProvider):
         resolved_cwd = str(Path(cwd).resolve())
         worktrees_root = Path.home() / ".codex" / "worktrees"
         skip = exclude or frozenset()
-        for mtime, fpath in jsonl_files[:20]:
+        for mtime, fpath in jsonl_files[:_CODEX_DISCOVERY_SCAN_LIMIT]:
             if min_mtime > 0 and mtime < min_mtime:
                 continue
             if age_limit > 0 and now - mtime > age_limit:
@@ -947,7 +1029,14 @@ class CodexProvider(JsonlProvider):
         sessions_dir = Path.home() / ".codex" / "sessions"
         if not sessions_dir.is_dir():
             return None
-        for _mtime, fpath in _collect_codex_sessions(sessions_dir):
+        candidates = _collect_codex_sessions(sessions_dir)
+        # Fast path: Codex embeds the UUID in the rollout filename.
+        for _mtime, fpath in candidates:
+            if session_id in fpath.name:
+                meta = _read_codex_session_meta(fpath)
+                if meta and meta.get("id") == session_id:
+                    return str(fpath)
+        for _mtime, fpath in candidates:
             meta = _read_codex_session_meta(fpath)
             if meta and meta.get("id") == session_id:
                 return str(fpath)
@@ -956,18 +1045,33 @@ class CodexProvider(JsonlProvider):
     def discover_session_for_pane(self, cwd: str, tty: str) -> SessionStartEvent | None:
         """Attribute a session to the codex process running on *tty*.
 
-        Codex doesn't expose its session id via cmdline, so we match the
-        agent process's start time to the transcript file's mtime — the
-        session created closest to (and within 60s of) the process start
-        is the right one.
+        First checks ``cmdline`` for an explicit ``resume <session_id>`` (exact
+        attribution for resumed sessions). Otherwise matches the process's true
+        start time to the transcript's creation timestamp (within 60s).
         """
-        from .process_detection import get_foreground_pid, get_process_start_time
+        from .process_detection import (
+            get_foreground_pid,
+            get_process_cmdline,
+            get_process_start_time,
+        )
 
         if not cwd or not tty:
             return None
         pid = get_foreground_pid(tty)
         if pid <= 0:
             return None
+        cmdline = get_process_cmdline(pid)
+        if cmdline:
+            resume_id = _extract_codex_resume_id(cmdline)
+            if resume_id:
+                path = self.resolve_session_transcript(resume_id, cwd)
+                if path:
+                    return SessionStartEvent(
+                        session_id=resume_id,
+                        cwd=cwd,
+                        transcript_path=path,
+                        window_key="",
+                    )
         proc_start = get_process_start_time(pid)
         if proc_start <= 0:
             return None
@@ -986,7 +1090,7 @@ class CodexProvider(JsonlProvider):
         )
 
     def list_sessions_for_cwd(self, cwd: str, limit: int = 6) -> list[SessionCandidate]:
-        """List recent primary codex sessions for *cwd* (attach picker)."""
+        """List recent primary codex sessions for *cwd* (attach/resume picker)."""
         sessions_dir = Path.home() / ".codex" / "sessions"
         if not sessions_dir.is_dir():
             return []
@@ -996,7 +1100,9 @@ class CodexProvider(JsonlProvider):
             return []
         worktrees_root = Path.home() / ".codex" / "worktrees"
         out: list[SessionCandidate] = []
-        for mtime, fpath in _collect_codex_sessions(sessions_dir)[: limit * 4]:
+        for mtime, fpath in _collect_codex_sessions(sessions_dir)[
+            : max(limit * 10, 80)
+        ]:
             meta = _read_codex_session_meta(fpath)
             if not meta or not _is_primary_codex_session(meta):
                 continue
@@ -1006,8 +1112,8 @@ class CodexProvider(JsonlProvider):
             session_id = meta.get("id", "")
             if not session_id:
                 continue
-            # The filename timestamp is the most compact readable label.
-            label = fpath.stem
+            prompt = _read_codex_first_prompt(fpath)
+            label = prompt or fpath.stem
             out.append(
                 SessionCandidate(
                     session_id=session_id,

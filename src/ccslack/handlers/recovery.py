@@ -142,29 +142,42 @@ async def recover_channel_context(
     return parse_channel_topic(topic)
 
 
-def _latest_session_id_for(provider: str, cwd: str) -> str:
-    """Best-effort: most-recent session id for ``cwd``.
+def _claimed_session_ids(*, exclude_window: str | None = None) -> frozenset[str]:
+    """Session IDs currently claimed by other bound windows."""
+    return frozenset(
+        ws.session_id
+        for wid, ws in window_store.window_states.items()
+        if wid != exclude_window and ws.session_id and thread_router.has_window(wid)
+    )
 
-    Used by ``resume`` re-adoption when there's no remembered session id (e.g.
-    after tmux recycled a window id and the stale id was dropped). Claude
-    scans its projects dir; hookless providers (pi, codex) use
-    ``discover_transcript`` with no age cap so a stale-but-correct session is
-    found after a tmux restart.
+
+def _latest_session_id_for(
+    provider: str, cwd: str, *, exclude: frozenset[str] | None = None
+) -> str:
+    """Best-effort: most-recent unclaimed session id for ``cwd``.
+
+    Used by ``resume``/``continue`` re-adoption when there's no remembered
+    session id (e.g. after tmux recycled a window id and the stale id was
+    dropped). Skips sessions claimed by other bound windows so sibling channels
+    in the same cwd don't collide.
     """
+    skip = _claimed_session_ids() if exclude is None else exclude
     if provider == "claude":
         # Lazy: resume module pulls filesystem scanners.
         from .resume import scan_sessions_for_cwd
 
-        entries = scan_sessions_for_cwd(cwd)
-        return entries[0].session_id if entries else ""
+        for entry in scan_sessions_for_cwd(cwd):
+            if entry.session_id not in skip:
+                return entry.session_id
+        return ""
 
-    # Hookless providers: discover the newest session for this cwd with no
-    # age cap (max_age=0 = unlimited). After a tmux restart the transcript
-    # may be hours stale but is still the right session to resume.
+    # Hookless providers: discover the newest unclaimed session for this cwd
+    # with no age cap (max_age=0 = unlimited). After a tmux restart the
+    # transcript may be hours stale but is still the right session to resume.
     provider_obj = get_provider_for_window("", provider_name=provider)
     if not provider_obj.capabilities.supports_hookless_discovery:
         return ""
-    event = provider_obj.discover_transcript(cwd, "", max_age=0)
+    event = provider_obj.discover_transcript(cwd, "", max_age=0, exclude=skip)
     return event.session_id if event else ""
 
 
@@ -266,6 +279,56 @@ async def post_recovery_banner(
         return None
 
 
+async def _preregister_restored_session(
+    new_window_id: str,
+    provider: str,
+    cwd: str,
+    session_id: str,
+    mode: RestoreMode,
+) -> None:
+    """Pre-register a resumed/continued session before the agent writes output."""
+    pre_sid = ""
+    if mode == "resume" and session_id:
+        pre_sid = session_id
+    elif mode == "continue":
+        claimed = _claimed_session_ids(exclude_window=new_window_id)
+        candidate_sid = _latest_session_id_for(provider, cwd, exclude=claimed)
+        pre_sid = candidate_sid or (session_id if session_id not in claimed else "")
+    if not pre_sid:
+        return
+    provider_obj = get_provider_for_window(new_window_id, provider_name=provider)
+    if not provider_obj.capabilities.supports_hookless_discovery:
+        return
+    transcript = provider_obj.resolve_session_transcript(pre_sid, cwd)
+    if not transcript:
+        return
+    import asyncio
+
+    from ..session_map import session_map_sync
+
+    session_map_sync.register_hookless_session(
+        new_window_id, pre_sid, cwd, transcript, provider
+    )
+    try:
+        await asyncio.to_thread(
+            session_map_sync.write_hookless_session_map,
+            new_window_id,
+            pre_sid,
+            cwd,
+            transcript,
+            provider,
+        )
+    except OSError:
+        logger.exception("restore: failed to write session_map for %s", new_window_id)
+    logger.info(
+        "restore: pre-registered %s session %s for window %s (%s)",
+        provider,
+        pre_sid,
+        new_window_id,
+        mode,
+    )
+
+
 async def restore_in_channel(
     client: SlackClient,
     channel_id: str,
@@ -321,6 +384,9 @@ async def restore_in_channel(
     # accumulate as an orphaned "imaginaire4-2" tab.
     thread_router.unbind_channel(channel_id)
     if old_window_id:
+        from ..session_map import session_map_sync as _sms
+
+        _sms.clear_session_map_entry(old_window_id)
         window_store.remove_window(old_window_id)
         with contextlib.suppress(OSError, RuntimeError):
             await tmux_manager.kill_window(old_window_id)
@@ -337,54 +403,7 @@ async def restore_in_channel(
 
     window_store.window_states[new_window_id].created_at = _time.time()
 
-    # Pre-register a known resumed session so the monitor starts tracking it
-    # immediately — mirrors what a SessionStart hook does for hookful
-    # providers. Without this, a hookless provider (pi without the
-    # hook-runner firing) would only be discovered after the agent writes its
-    # first output, and that first output would be missed: the monitor sets
-    # its byte offset to end-of-file at discovery time, skipping anything
-    # already written. Pre-registration sets the offset *before* the agent
-    # writes, so all new output is caught.
-    if mode == "resume" and session_id:
-        provider_obj = get_provider_for_window(new_window_id, provider_name=provider)
-        # Pre-registration is only needed for hookless providers (pi without
-        # hook-runner, codex in tui_app_server mode) — Claude's SessionStart
-        # hook handles registration, so resolve_session_transcript is not
-        # implemented there and must not be called.
-        if not provider_obj.capabilities.supports_hookless_discovery:
-            transcript = None
-        else:
-            transcript = provider_obj.resolve_session_transcript(session_id, cwd)
-        if transcript:
-            # Lazy: session_map imports thread_router/window_state_store which
-            # are already loaded above; keep the import local to the resume
-            # path so fresh/continue never pay for it.
-            import asyncio
-
-            from ..session_map import session_map_sync
-
-            session_map_sync.register_hookless_session(
-                new_window_id, session_id, cwd, transcript, provider
-            )
-            try:
-                await asyncio.to_thread(
-                    session_map_sync.write_hookless_session_map,
-                    new_window_id,
-                    session_id,
-                    cwd,
-                    transcript,
-                    provider,
-                )
-            except OSError:
-                logger.exception(
-                    "restore: failed to write session_map for %s", new_window_id
-                )
-            logger.info(
-                "restore: pre-registered %s session %s for window %s",
-                provider,
-                session_id,
-                new_window_id,
-            )
+    await _preregister_restored_session(new_window_id, provider, cwd, session_id, mode)
 
     bolt_client = BoltSlackClient(client)
     # Lazy: status module pulls session_manager + slack helpers.

@@ -94,6 +94,53 @@ def _extract_path_flag(cmdline: str, flag: str) -> str:
     return ""
 
 
+def _claude_projects_root() -> Path:
+    """Root of Claude Code's per-project transcript directories."""
+    return Path.home() / ".claude" / "projects"
+
+
+def _claude_project_dirs_for_cwd(cwd: str) -> list[Path]:
+    """Return existing Claude project dirs matching *cwd* (raw, resolved, worktrees)."""
+    projects_root = _claude_projects_root()
+    if not projects_root.is_dir() or not cwd:
+        return []
+    seen: set[Path] = set()
+    dirs: list[Path] = []
+    candidates = [cwd]
+    try:
+        resolved = str(Path(cwd).expanduser().resolve())
+        if resolved not in candidates:
+            candidates.append(resolved)
+    except OSError:
+        resolved = cwd
+    for path_str in candidates:
+        pdir = projects_root / _encode_cwd_dirname(path_str)
+        if pdir.is_dir() and pdir not in seen:
+            seen.add(pdir)
+            dirs.append(pdir)
+    wt_prefix = _encode_cwd_dirname(resolved) + "--claude-worktrees-"
+    try:
+        for entry in projects_root.iterdir():
+            if entry.is_dir() and entry.name.startswith(wt_prefix) and entry not in seen:
+                seen.add(entry)
+                dirs.append(entry)
+    except OSError:
+        pass
+    return dirs
+
+
+def _cwd_or_worktree_matches(file_cwd: str, resolved_target: str) -> bool:
+    """True when *file_cwd* equals *resolved_target* or is a Claude worktree under it."""
+    try:
+        norm = str(Path(file_cwd).resolve())
+    except OSError:
+        return False
+    if norm == resolved_target:
+        return True
+    wt_root = str(Path(resolved_target) / ".claude" / "worktrees") + "/"
+    return norm.startswith(wt_root)
+
+
 def _candidate_transcripts(project_dir: Path) -> list[tuple[float, Path]]:
     """Return ``(mtime, path)`` tuples for *.jsonl in *project_dir*, newest first."""
     results: list[tuple[float, Path]] = []
@@ -404,28 +451,41 @@ class ClaudeProvider:
     def resolve_session_transcript(
         self,
         session_id: str,
-        cwd: str,  # noqa: ARG002
+        cwd: str,
     ) -> str | None:
         """Resolve a known Claude session id to its transcript file path.
 
         Claude stores the session id as the filename stem (UUID), so this is a
-        direct lookup. No age cap — used by the restore/resume flow to
-        pre-register a known session.
+        direct lookup. Checks *cwd*'s project dirs first (including worktrees),
+        then scans all project dirs so cwd/symlink/worktree drift still resolves.
         """
         if not session_id or not UUID_RE.match(session_id):
             return None
-        project_dir = Path.home() / ".claude" / "projects" / _encode_cwd_dirname(cwd)
-        if not project_dir.is_dir():
+        filename = f"{session_id}.jsonl"
+        for project_dir in _claude_project_dirs_for_cwd(cwd):
+            fpath = project_dir / filename
+            if fpath.is_file():
+                return str(fpath)
+        projects_root = _claude_projects_root()
+        if not projects_root.is_dir():
             return None
-        fpath = project_dir / f"{session_id}.jsonl"
-        return str(fpath) if fpath.is_file() else None
+        try:
+            for project_dir in projects_root.iterdir():
+                if not project_dir.is_dir():
+                    continue
+                fpath = project_dir / filename
+                if fpath.is_file():
+                    return str(fpath)
+        except OSError:
+            return None
+        return None
 
     def discover_session_for_pane(self, cwd: str, tty: str) -> SessionStartEvent | None:
         """Attribute a session to the Claude process running on *tty*.
 
-        Claude exposes its session id via ``--session-id <uuid>`` or
-        ``--resume <path>`` on the command line. Parse it directly for
-        exact attribution — no cwd/mtime guessing.
+        Claude exposes its session id via ``--session-id <uuid>``,
+        ``--resume <uuid|path>``, or ``-r <uuid|path>`` on the command line.
+        Parse it directly for exact attribution — no cwd/mtime guessing.
         """
         from .process_detection import get_foreground_pid, get_process_cmdline
 
@@ -436,55 +496,55 @@ class ClaudeProvider:
         if not cmdline:
             return None
 
-        # Try --session-id <uuid>
-        session_id = _extract_uuid_flag(cmdline, "--session-id")
-        if session_id:
-            path = self.resolve_session_transcript(session_id, cwd)
-            if path:
+        for flag in ("--session-id", "--resume", "-r"):
+            session_id = _extract_uuid_flag(cmdline, flag)
+            if session_id:
+                path = self.resolve_session_transcript(session_id, cwd)
+                if path:
+                    return SessionStartEvent(
+                        session_id=session_id,
+                        cwd=cwd,
+                        transcript_path=path,
+                        window_key="",
+                    )
+
+        for flag in ("--resume", "-r"):
+            path = _extract_path_flag(cmdline, flag)
+            if path and Path(path).is_file():
                 return SessionStartEvent(
-                    session_id=session_id,
+                    session_id=Path(path).stem,
                     cwd=cwd,
                     transcript_path=path,
                     window_key="",
                 )
-
-        # Try --resume <path>
-        path = _extract_path_flag(cmdline, "--resume")
-        if path and Path(path).is_file():
-            return SessionStartEvent(
-                session_id=Path(path).stem,
-                cwd=cwd,
-                transcript_path=path,
-                window_key="",
-            )
         return None
 
     def list_sessions_for_cwd(self, cwd: str, limit: int = 6) -> list[SessionCandidate]:
-        """List recent claude sessions for *cwd* (attach picker), newest first.
+        """List recent claude sessions for *cwd* (attach/resume picker), newest first.
 
-        Scans the cwd's project dir for *.jsonl transcripts and extracts a
-        summary (first user prompt) from each transcript's header entries.
+        Scans *cwd*'s project dirs (including worktrees) for *.jsonl transcripts
+        and extracts a summary (first user prompt) from each transcript header.
         """
         from ccslack.utils import read_session_metadata_from_jsonl
 
         try:
-            resolved = str(Path(cwd).resolve())
+            resolved = str(Path(cwd).expanduser().resolve())
         except OSError:
             return []
-        project_dir = Path.home() / ".claude" / "projects" / _encode_cwd_dirname(cwd)
+        all_files: list[tuple[float, Path]] = []
+        for project_dir in _claude_project_dirs_for_cwd(cwd):
+            all_files.extend(_candidate_transcripts(project_dir))
+        all_files.sort(key=lambda pair: pair[0], reverse=True)
+        seen: set[str] = set()
         out: list[SessionCandidate] = []
-        for mtime, fpath in _candidate_transcripts(project_dir)[: limit * 2]:
+        for mtime, fpath in all_files[: max(limit * 4, 24)]:
             session_id = fpath.stem
-            if not UUID_RE.match(session_id):
+            if not UUID_RE.match(session_id) or session_id in seen:
                 continue
             file_cwd, summary = read_session_metadata_from_jsonl(fpath)
-            if not file_cwd:
+            if not file_cwd or not _cwd_or_worktree_matches(file_cwd, resolved):
                 continue
-            try:
-                if str(Path(file_cwd).resolve()) != resolved:
-                    continue
-            except OSError:
-                continue
+            seen.add(session_id)
             out.append(
                 SessionCandidate(
                     session_id=session_id,

@@ -209,18 +209,19 @@ async def detect_provider_cached(window_id: str, tty_path: str) -> str:
     return provider
 
 
-@topic_state.register("window")
 def get_foreground_pid(tty_path: str) -> int:
-    """Return the PID of the foreground process on *tty_path*, or 0.
+    """Return the foreground process group leader PID on *tty_path*, or 0.
 
     Synchronous ``ps`` call — used by session-attribution helpers that need
     the agent process's PID (to read /proc/<pid>/cmdline or start time).
+    Prefers the group leader (``pid == pgid``) so a child command spawned by
+    the agent does not shadow the agent process itself.
     """
     if not tty_path:
         return 0
     try:
         result = subprocess.run(
-            ["ps", "-t", tty_path, "-o", "pid=,stat=,args="],
+            ["ps", "-t", tty_path, "-o", "pid=,pgid=,stat=,args="],
             capture_output=True,
             text=True,
             timeout=3.0,
@@ -229,32 +230,118 @@ def get_foreground_pid(tty_path: str) -> int:
         return 0
     if result.returncode != 0:
         return 0
+    fallback_pid = 0
     for line in result.stdout.strip().splitlines():
-        parts = line.split(None, 2)
+        parts = line.split(None, 3)
         if len(parts) < _MIN_PS_PARTS:
             continue
-        pid_s, stat, _args = parts
+        pid_s, pgid_s, stat = parts[0], parts[1], parts[2]
         if "+" not in stat:
             continue
         try:
-            return int(pid_s)
+            pid = int(pid_s)
+            pgid = int(pgid_s)
         except ValueError:
             continue
-    return 0
+        if pid == pgid:
+            return pid
+        if fallback_pid == 0:
+            fallback_pid = pid
+    return fallback_pid
+
+
+_BOOT_TIME_CACHE: float | None = None
+_PROC_STAT_STARTTIME_IDX = 19  # 0-based index after closing ')' of comm
+
+
+def _read_boot_time() -> float:
+    """Read Linux system boot time (``btime``) from ``/proc/stat``, cached."""
+    global _BOOT_TIME_CACHE  # noqa: PLW0603
+    if _BOOT_TIME_CACHE is not None:
+        return _BOOT_TIME_CACHE
+    try:
+        with open("/proc/stat", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("btime "):
+                    _BOOT_TIME_CACHE = float(line.split()[1])
+                    return _BOOT_TIME_CACHE
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0.0
 
 
 def get_process_start_time(pid: int) -> float:
     """Return the start time of *pid* as a Unix timestamp, or 0.0.
 
-    Uses ``/proc/<pid>`` mtime as a portable approximation of the process
-    start time. Returns 0.0 if the process is gone.
+    Reads field 22 (``starttime`` in clock ticks since boot) from
+    ``/proc/<pid>/stat`` and adds ``btime`` from ``/proc/stat``. Falls back to
+    ``/proc/<pid>`` mtime when ``stat`` is unavailable. Returns 0.0 if gone.
     """
     if pid <= 0:
         return 0.0
     try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            raw = f.read()
+        rparen = raw.rfind(")")
+        if rparen != -1:
+            fields = raw[rparen + 2 :].split()
+            if len(fields) > _PROC_STAT_STARTTIME_IDX:
+                ticks = int(fields[_PROC_STAT_STARTTIME_IDX])
+                clk = os.sysconf("SC_CLK_TCK")
+                btime = _read_boot_time()
+                if btime > 0 and clk > 0:
+                    return btime + ticks / clk
+    except (OSError, ValueError):
+        pass
+    try:
         return os.path.getmtime(f"/proc/{pid}")
     except OSError:
         return 0.0
+
+
+def _direct_child_pids(pid: int) -> list[int]:
+    """Return direct child PIDs across all threads of *pid*."""
+    task_dir = f"/proc/{pid}/task"
+    try:
+        tids = os.listdir(task_dir)
+    except OSError:
+        return []
+    children: list[int] = []
+    for tid in tids:
+        try:
+            with open(f"{task_dir}/{tid}/children", encoding="utf-8") as f:
+                entries = f.read().split()
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                child = int(entry)
+            except ValueError:
+                continue
+            if child > 0:
+                children.append(child)
+    return children
+
+
+def get_descendant_pids(pid: int, *, max_depth: int = 3) -> list[int]:
+    """Return *pid* followed by its Linux descendant PIDs (breadth-first)."""
+    if pid <= 0:
+        return []
+    seen: set[int] = {pid}
+    order: list[int] = [pid]
+    frontier = [pid]
+    for _ in range(max_depth):
+        next_frontier: list[int] = []
+        for current in frontier:
+            for child in _direct_child_pids(current):
+                if child not in seen:
+                    seen.add(child)
+                    order.append(child)
+                    next_frontier.append(child)
+        if not next_frontier:
+            break
+        frontier = next_frontier
+    return order
 
 
 def get_process_cmdline(pid: int) -> str:
@@ -272,6 +359,7 @@ def get_process_cmdline(pid: int) -> str:
         return ""
 
 
+@topic_state.register("window")
 def clear_detection_cache(window_id: str | None = None) -> None:
     """Clear cached detection for a window, or all windows if None."""
     if window_id is None:

@@ -92,11 +92,48 @@ def _parse_filename_timestamp(ts_str: str) -> float:
         else:
             iso_time = ":".join(parts)
         iso = f"{date_part}T{iso_time}"
-        from datetime import datetime
+        from datetime import datetime, timezone
 
-        return datetime.fromisoformat(iso).timestamp()
+        return datetime.fromisoformat(iso).replace(tzinfo=timezone.utc).timestamp()
     except (ValueError, OSError):
         return 0.0
+
+
+def _extract_pi_session_arg(cmdline: str) -> str:
+    """Extract ``--session <path|id>`` or ``--session-id <id>`` from pi cmdline."""
+    try:
+        tokens = shlex.split(cmdline)
+    except ValueError:
+        return ""
+    for i, tok in enumerate(tokens):
+        if tok in ("--session", "--session-id") and i + 1 < len(tokens):
+            return tokens[i + 1]
+        for flag in ("--session=", "--session-id="):
+            if tok.startswith(flag):
+                return tok[len(flag) :]
+    return ""
+
+
+def _read_pi_first_prompt(path: Path) -> str:
+    """Read a short preview of the first user prompt from a pi session JSONL."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            for _ in range(40):
+                line = f.readline()
+                if not line:
+                    break
+                raw = parse_jsonl_line(line)
+                if not raw or raw.get("type") != "message":
+                    continue
+                inner = raw.get("message")
+                if not isinstance(inner, dict) or inner.get("role") != "user":
+                    continue
+                text = extract_text(inner.get("content", "")).strip()
+                if text:
+                    return text.splitlines()[0].strip()[:60]
+    except OSError:
+        pass
+    return ""
 
 
 def _closest_transcript_to(
@@ -120,6 +157,36 @@ def _closest_transcript_to(
     if best_path is None or best_delta > max_delta:
         return None
     return best_path
+
+
+def _find_pi_transcript_in_cwd(session_id: str, cwd: str) -> str | None:
+    if not cwd:
+        return None
+    for candidate_cwd in (cwd, str(Path(cwd).expanduser().resolve())):
+        for _mtime, path in _candidate_transcripts(candidate_cwd):
+            if session_id in path.name:
+                return str(path)
+    return None
+
+
+def _find_pi_transcript_globally(session_id: str) -> str | None:
+    sessions_root = _pi_sessions_dir()
+    if not sessions_root.is_dir():
+        return None
+    try:
+        for subdir in sessions_root.iterdir():
+            if not subdir.is_dir():
+                continue
+            for entry in subdir.iterdir():
+                if (
+                    entry.suffix == ".jsonl"
+                    and entry.is_file()
+                    and session_id in entry.name
+                ):
+                    return str(entry)
+    except OSError:
+        return None
+    return None
 
 
 def _candidate_transcripts(cwd: str) -> list[tuple[float, Path]]:
@@ -362,36 +429,53 @@ class PiProvider(JsonlProvider):
         return None
 
     def resolve_session_transcript(self, session_id: str, cwd: str) -> str | None:
-        """Resolve a known pi session id to its transcript file path.
+        """Resolve a known pi session id (or path) to its transcript file path.
 
-        Scans the cwd's session directory for a file whose name contains the
-        session id (pi embeds the uuid in the filename). No age cap — the
-        restore/resume flow calls this to pre-register a known session before
-        the agent writes its first output, so the monitor's byte offset is
-        set at the current file end and all new output is caught.
+        Accepts a direct transcript path, or scans *cwd*'s session directory
+        (and all pi session dirs as fallback) for a file whose name contains
+        *session_id*. No age cap — used by restore/resume pre-registration.
         """
-        if not session_id or not cwd:
+        if not session_id:
             return None
-        for _mtime, path in _candidate_transcripts(cwd):
-            if session_id in path.name:
-                return str(path)
-        return None
+        direct = Path(session_id).expanduser()
+        if direct.is_file():
+            return str(direct)
+        found = _find_pi_transcript_in_cwd(session_id, cwd)
+        if found:
+            return found
+        return _find_pi_transcript_globally(session_id)
 
     def discover_session_for_pane(self, cwd: str, tty: str) -> SessionStartEvent | None:
         """Attribute a session to the pi process running on *tty*.
 
-        Pi doesn't expose its session id via cmdline or environ, so we match
-        the agent process's start time to transcript creation time — the
-        session created closest to (and within 60s of) the process start
-        is the right one.
+        First checks ``cmdline`` for ``--session <path|id>`` / ``--session-id``
+        (exact attribution for resumed sessions). Otherwise matches the process's
+        true start time to the transcript filename's UTC creation timestamp.
         """
-        from .process_detection import get_foreground_pid, get_process_start_time
+        from .process_detection import (
+            get_foreground_pid,
+            get_process_cmdline,
+            get_process_start_time,
+        )
 
         if not cwd or not tty:
             return None
         pid = get_foreground_pid(tty)
         if pid <= 0:
             return None
+        cmdline = get_process_cmdline(pid)
+        session_arg = _extract_pi_session_arg(cmdline) if cmdline else ""
+        if session_arg:
+            resolved_path = self.resolve_session_transcript(session_arg, cwd)
+            if resolved_path:
+                header = read_session_header(resolved_path)
+                if header:
+                    return SessionStartEvent(
+                        session_id=header["id"],
+                        cwd=header["cwd"],
+                        transcript_path=resolved_path,
+                        window_key="",
+                    )
         proc_start = get_process_start_time(pid)
         if proc_start <= 0:
             return None
@@ -413,7 +497,7 @@ class PiProvider(JsonlProvider):
     # ── Commands ─────────────────────────────────────────────────────────
 
     def list_sessions_for_cwd(self, cwd: str, limit: int = 6) -> list[SessionCandidate]:
-        """List recent pi sessions for *cwd* (attach picker), newest first."""
+        """List recent pi sessions for *cwd* (attach/resume picker), newest first."""
         try:
             resolved = str(Path(cwd).resolve())
         except OSError:
@@ -428,7 +512,8 @@ class PiProvider(JsonlProvider):
                     continue
             except OSError:
                 continue
-            label = path.name.split("_", 1)[0]  # filename timestamp
+            prompt = _read_pi_first_prompt(path)
+            label = prompt or path.name.split("_", 1)[0]
             out.append(
                 SessionCandidate(
                     session_id=header["id"],

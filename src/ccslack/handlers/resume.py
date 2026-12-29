@@ -1,13 +1,15 @@
-"""`/ccslack resume` — pick a past Claude session bound to this channel's cwd.
+"""`/ccslack resume [session-id]` — resume a past session for this channel's cwd.
 
-Scans ``~/.claude/projects/*`` (sessions-index.json + bare JSONLs) for sessions
-whose ``cwd`` matches the bound window's cwd, presents the most-recent N as
-ephemeral Block Kit buttons. Picking one spawns a fresh tmux window with
-``claude --resume <session-id>`` and rebinds the current channel to it.
+Supports every resumable provider (Claude, Codex, Cursor, Pi). With no
+argument, presents the most recent sessions as ephemeral Block Kit buttons;
+picking one (or passing an explicit session id) respawns the tmux window
+through ``recovery.restore_in_channel`` with provider-correct resume flags and
+session_map pre-registration.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import structlog
@@ -18,12 +20,10 @@ from typing import TYPE_CHECKING, Any
 from slack_sdk.errors import SlackApiError
 
 from ..config import config
-from ..providers import resolve_launch_command
+from ..providers import get_provider_for_window
 from ..session import session_manager
 from ..thread_router import thread_router
-from ..tmux_manager import tmux_manager
 from ..utils import read_session_metadata_from_jsonl
-from ..window_state_store import window_store
 
 if TYPE_CHECKING:
     from slack_bolt.async_app import AsyncApp
@@ -138,12 +138,26 @@ def _label_for(entry: _SessionEntry) -> str:
     return short or entry.session_id[:12]
 
 
+def _list_resumable_sessions(provider_name: str, cwd: str) -> list[_SessionEntry]:
+    """List recent resumable sessions for *provider_name* and *cwd*."""
+    if provider_name == "claude":
+        entries = scan_sessions_for_cwd(cwd)
+        if entries:
+            return entries
+    provider = get_provider_for_window("", provider_name=provider_name)
+    candidates = provider.list_sessions_for_cwd(cwd, _MAX_SESSIONS)
+    return [
+        _SessionEntry(c.session_id, c.summary, c.mtime) for c in candidates[:_MAX_SESSIONS]
+    ]
+
+
 async def handle_resume(
     client,  # noqa: ANN001
     channel_id: str,
     user_id: str,
+    args: list[str] | None = None,
 ) -> None:
-    """``/ccslack resume`` — list resumable past sessions for this channel."""
+    """``/ccslack resume [session-id]`` — list or directly resume past sessions."""
     window_id = thread_router.get_window_for_channel(channel_id)
     if window_id is None:
         await _ephemeral(client, channel_id, user_id, "ccslack: not a session channel.")
@@ -158,14 +172,28 @@ async def handle_resume(
             "ccslack: no remembered cwd for this session.",
         )
         return
+    provider_name = (view.provider_name if view else "") or config.provider_name
+    provider = get_provider_for_window(window_id, provider_name=provider_name)
+    if not provider.capabilities.supports_resume:
+        await _ephemeral(
+            client,
+            channel_id,
+            user_id,
+            f"ccslack: `{provider_name}` does not support session resume.",
+        )
+        return
 
-    sessions = scan_sessions_for_cwd(cwd)
+    if args and args[0].strip():
+        await _do_resume(client, channel_id, user_id, window_id, args[0].strip())
+        return
+
+    sessions = await asyncio.to_thread(_list_resumable_sessions, provider_name, cwd)
     if not sessions:
         await _ephemeral(
             client,
             channel_id,
             user_id,
-            f"ccslack: no past sessions found in `{cwd}`.",
+            f"ccslack: no past `{provider_name}` sessions found in `{cwd}`.",
         )
         return
 
@@ -187,7 +215,9 @@ async def handle_resume(
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f":rewind: Pick a session to resume in <#{channel_id}>.",
+                "text": (
+                    f":rewind: Pick a `{provider_name}` session to resume in <#{channel_id}>."
+                ),
             },
         },
         # Up to 25 elements per actions block — well under for 6 entries.
@@ -236,61 +266,55 @@ async def _do_resume(
     old_window_id: str,
     session_id: str,
 ) -> None:
-    """Spawn a fresh tmux window with --resume, rebind the channel."""
+    """Respawn the channel's tmux window with provider-correct resume args."""
     view = session_manager.view_window(old_window_id)
     if view is None or not view.cwd:
         await _ephemeral(
             client, channel_id, user_id, "ccslack: lost the original cwd; can't resume."
         )
         return
-    provider = view.provider_name or "claude"
-    if provider != "claude":
+    provider_name = view.provider_name or config.provider_name
+    provider = get_provider_for_window(old_window_id, provider_name=provider_name)
+    if not provider.capabilities.supports_resume:
         await _ephemeral(
             client,
             channel_id,
             user_id,
-            f"ccslack: resume picker only supports claude (got `{provider}`).",
+            f"ccslack: `{provider_name}` does not support session resume.",
         )
         return
-    launch = resolve_launch_command(provider)
-    success, message, _, new_window_id = await tmux_manager.create_window(
-        work_dir=view.cwd,
-        window_name=thread_router.get_display_name(old_window_id),
-        start_agent=True,
-        agent_args=f"--resume {session_id}",
-        launch_command=launch,
-    )
-    if not success or not new_window_id:
-        await _ephemeral(
-            client, channel_id, user_id, f"ccslack: resume failed — {message}"
-        )
+    try:
+        provider.make_launch_args(resume_id=session_id)
+    except ValueError as exc:
+        await _ephemeral(client, channel_id, user_id, f"ccslack: {exc}")
         return
 
-    # Tear down the old window's state, bind new.
-    with contextlib.suppress(OSError, RuntimeError):
-        await tmux_manager.kill_window(old_window_id)
-    thread_router.unbind_channel(channel_id)
-    window_store.remove_window(old_window_id)
-    thread_router.bind_channel(
+    from .recovery import restore_in_channel
+
+    display_name = thread_router.get_display_name(old_window_id)
+    new_window_id = await restore_in_channel(
+        client,
         channel_id,
-        new_window_id,
-        window_name=thread_router.get_display_name(new_window_id),
+        provider=provider_name,
+        cwd=view.cwd,
+        session_id=session_id,
+        mode="resume",
+        old_window_id=old_window_id,
+        window_name=display_name,
+        announce=False,
     )
-    session_manager.set_window_provider(new_window_id, provider, cwd=view.cwd)
-    session_manager.set_window_origin(new_window_id, "ccslack_created")
-
-    # Stamp the window creation time so hookless discovery only considers
-    # transcripts NEWER than this — excludes pre-existing sessions from a
-    # regular terminal in the same cwd.
-    import time as _time
-
-    window_store.window_states[new_window_id].created_at = _time.time()
+    if not new_window_id:
+        await _ephemeral(
+            client, channel_id, user_id, "ccslack: resume failed (check logs)."
+        )
+        return
 
     await _ephemeral(
         client,
         channel_id,
         user_id,
-        f":rewind: resumed `{session_id[:12]}…` in tmux `{new_window_id}`",
+        f":rewind: resumed `{provider_name}` session `{session_id[:12]}…` "
+        f"in tmux `{new_window_id}`",
     )
 
 

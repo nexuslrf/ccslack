@@ -28,7 +28,9 @@ _SendError = (OSError, RuntimeError)
 # When sent from Slack (forwarded to the tmux pane), we flag the window so
 # hookless discovery allows the session change instead of blocking it as a
 # suspected foreign hijack. /new is excluded (collides with /ccslack new).
-_SESSION_SWITCH_COMMANDS = frozenset({"/resume", "/fork", "/clone", "/import"})
+_SESSION_SWITCH_COMMANDS = frozenset(
+    {"/resume", "/fork", "/branch", "/clone", "/import", "/tree"}
+)
 
 # How long the switch flag stays active before auto-clearing (user cancelled
 # the picker or the switch failed). Bounds the window's anti-hijack

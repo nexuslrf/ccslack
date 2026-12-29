@@ -26,7 +26,6 @@ every commit, so the monitor's mtime gate fires); reads strip the suffix and
 open the base DB read-only.
 """
 
-import contextlib
 import hashlib
 import json
 import os
@@ -131,20 +130,33 @@ def _assistant_text_parts(content: Any) -> str:
     )
 
 
+def _extract_cursor_resume_id(cmdline: str) -> str:
+    """Extract ``--resume <chatId>`` from a cursor-agent command line."""
+    import shlex
+
+    try:
+        tokens = shlex.split(cmdline)
+    except ValueError:
+        return ""
+    for i, tok in enumerate(tokens):
+        if tok == "--resume" and i + 1 < len(tokens):
+            val = tokens[i + 1]
+            if RESUME_ID_RE.match(val):
+                return val
+        if tok.startswith("--resume="):
+            val = tok[len("--resume=") :]
+            if RESUME_ID_RE.match(val):
+                return val
+    return ""
+
+
 def _find_store_in_proc_fds(
     pid: int, pattern: re.Pattern[str]
 ) -> tuple[str, Path] | None:
-    """Inspect /proc/<pid>/fd (and child processes) for open store.db."""
-    pids = [pid]
-    task_children = f"/proc/{pid}/task/{pid}/children"
-    try:
-        with open(task_children, "r", encoding="utf-8") as f:
-            for entry in f.read().split():
-                with contextlib.suppress(ValueError):
-                    pids.append(int(entry))
-    except OSError:
-        pass
+    """Inspect /proc/<pid>/fd (and descendant processes) for open store.db."""
+    from .process_detection import get_descendant_pids
 
+    pids = get_descendant_pids(pid) or [pid]
     for p in pids:
         fd_dir = f"/proc/{p}/fd"
         if not os.path.isdir(fd_dir):
@@ -471,46 +483,73 @@ class CursorProvider(JsonlProvider):
         return AgentMessage(text=text, role=role, content_type="text")
 
     def discover_session_for_pane(
-        self,  # noqa: ARG002 — protocol signature
+        self,
         cwd: str,
         tty: str,
     ) -> SessionStartEvent | None:
         """Attribute a session to the Cursor process running on *tty*.
 
         Cursor keeps the chat's ``store.db`` / ``store.db-wal`` open while
-        the session is active. Inspect ``/proc/<pid>/fd`` for the foreground
-        process on *tty* to find the exact active chat without guessing.
+        the session is active. Inspect ``/proc/<pid>/fd`` first (tracks live
+        switches), and fall back to ``--resume <chatId>`` on cmdline during
+        startup before the DB is opened.
         """
-        from .process_detection import get_foreground_pid
+        from .process_detection import get_foreground_pid, get_process_cmdline
 
         pid = int(get_foreground_pid(tty) or 0)
         if pid <= 0:
             return None
         found = _find_store_in_proc_fds(pid, _STORE_DB_FD_RE)
-        if not found:
-            return None
-        session_id, base_store = found
-        return SessionStartEvent(
-            session_id=session_id,
-            cwd=cwd,
-            transcript_path=_wal_or_db(base_store),
-            window_key="",
-        )
+        if found:
+            session_id, base_store = found
+            return SessionStartEvent(
+                session_id=session_id,
+                cwd=cwd,
+                transcript_path=_wal_or_db(base_store),
+                window_key="",
+            )
+        cmdline = get_process_cmdline(pid)
+        resume_id = _extract_cursor_resume_id(cmdline) if cmdline else ""
+        if resume_id:
+            transcript = self.resolve_session_transcript(resume_id, cwd)
+            if transcript:
+                return SessionStartEvent(
+                    session_id=resume_id,
+                    cwd=cwd,
+                    transcript_path=transcript,
+                    window_key="",
+                )
+        return None
 
     def resolve_session_transcript(
         self,  # noqa: ARG002 — protocol signature
         session_id: str,
         cwd: str,
     ) -> str | None:
+        if not session_id:
+            return None
+        chats_root = _cursor_chats_root()
+        if cwd:
+            try:
+                resolved_cwd = str(Path(cwd).expanduser().resolve())
+                store = (
+                    chats_root / _project_hash(resolved_cwd) / session_id / "store.db"
+                )
+                if store.is_file():
+                    return _wal_or_db(store)
+            except OSError:
+                pass
+        if not chats_root.is_dir():
+            return None
         try:
-            resolved_cwd = str(Path(cwd).expanduser().resolve())
+            for proj_dir in chats_root.iterdir():
+                if not proj_dir.is_dir():
+                    continue
+                store = proj_dir / session_id / "store.db"
+                if store.is_file():
+                    return _wal_or_db(store)
         except OSError:
             return None
-        store = (
-            _cursor_chats_root() / _project_hash(resolved_cwd) / session_id / "store.db"
-        )
-        if store.is_file():
-            return _wal_or_db(store)
         return None
 
     @staticmethod
