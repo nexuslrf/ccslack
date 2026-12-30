@@ -17,7 +17,6 @@ Only allowed in the configured meta channel. Replies in other channels go via
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import re
 import shlex
@@ -35,7 +34,19 @@ from ..thread_router import thread_router
 from ..tmux_manager import tmux_manager
 from ..window_resolver import is_window_id
 from ..window_state_store import window_store
+from .attach import (
+    _attach_state_provider,  # noqa: F401 — re-export for back-compat
+    _handle_attach,
+    _post_attach_picker,  # noqa: F401 — re-export for back-compat
+    _register_attach_pick_action,
+)
 from .status import clear_status_message, ensure_status_message
+from .upgrade import (
+    _ccslack_repo_dir,  # noqa: F401 — re-export for back-compat
+    _handle_upgrade,
+    _upgrade_local,  # noqa: F401 — re-export for back-compat
+    _upgrade_worker,  # noqa: F401 — re-export for back-compat
+)
 
 if TYPE_CHECKING:
     from slack_bolt.async_app import AsyncApp
@@ -858,7 +869,7 @@ async def _handle_new(
         logger.debug("welcome message post failed")
 
     # Offer the other allowed users a one-click join to the new private channel.
-    await _post_join_offer(client, new_channel, user_id, provider, work_dir)
+    await _post_join_offer(client, new_channel, user_id, provider, str(work_dir))
 
 
 async def _post_join_offer(
@@ -1122,7 +1133,7 @@ _MUTE_ALIASES = {
 }
 
 
-_RESTORE_ALIASES = {
+_RESTORE_ALIASES: dict[str, Any] = {
     "continue": "continue",
     "cont": "continue",
     "c": "continue",
@@ -1153,7 +1164,9 @@ async def _handle_restore(
     Modes: ``continue`` (default — latest session), ``resume`` (remembered /
     discovered session id), ``fresh`` (clean session).
     """
-    mode = "continue"
+    from .recovery import RestoreMode
+
+    mode: RestoreMode = "continue"
     if args:
         resolved = _RESTORE_ALIASES.get(args[0].lower())
         if resolved is None:
@@ -1337,7 +1350,9 @@ async def _handle_revive(
     conversation, not just the channel.
     """
     slash = config.slash_command
-    mode = "continue"
+    from .recovery import RestoreMode
+
+    mode: RestoreMode = "continue"
     target_ref = ""
     for token in args:
         resolved = _RESTORE_ALIASES.get(token.lower())
@@ -1599,494 +1614,6 @@ async def _handle_here(
         )
 
 
-async def _handle_attach(
-    client,  # noqa: ANN001
-    channel_id: str,
-    user_id: str,
-    args: list[str] | None = None,
-) -> None:
-    """``/ccslack attach`` — detect the bound tmux pane's agent session and bind to it.
-
-    Reads the pane's running process + cwd, detects the provider, and calls
-    ``discover_transcript`` to find the active session. Updates the window's
-    session_id + transcript_path so the monitor starts tailing it. This is
-    the manual recovery path for a channel whose session binding was lost
-    (tmux restart, relaunch, or in-TUI branching without a hook).
-    """
-    from .auth import is_authorized
-
-    if not is_authorized(user_id, channel_id):
-        return
-
-    from ..providers import detect_provider_from_command, get_provider_for_window
-    from ..session_map import session_map_sync
-
-    window_id = thread_router.get_window_for_channel(channel_id)
-    if window_id is None:
-        await _post_ephemeral(
-            client.chat_postEphemeral,
-            channel=channel_id,
-            user=user_id,
-            text=(
-                f"ccslack: this channel isn't bound to a tmux window. "
-                f"Use `{config.slash_command} here <dir> [provider]` first."
-            ),
-        )
-        return
-
-    window = await tmux_manager.find_window_by_id(window_id)
-    if window is None:
-        await _post_ephemeral(
-            client.chat_postEphemeral,
-            channel=channel_id,
-            user=user_id,
-            text=(
-                f"ccslack: tmux window `{window_id}` is gone. "
-                f"Use `{config.slash_command} restore` to respawn it."
-            ),
-        )
-        return
-
-    cwd = window.cwd or ""
-    pane_cmd = window.pane_current_command or ""
-    pane_tty = getattr(window, "pane_tty", "") or ""
-    provider_name = detect_provider_from_command(pane_cmd)
-    if not provider_name and pane_tty:
-        from ..providers.process_detection import detect_provider_from_tty
-
-        detected = await detect_provider_from_tty(pane_tty)
-        if detected and detected != "shell":
-            provider_name = detected
-
-    # ``/ccslack attach list`` → session picker. When many sessions share the
-    # cwd (extension sessions, parallel terminals, agents-UI background
-    # sessions), auto-detection is ambiguous — the picker makes the binding an
-    # explicit, deterministic user choice.
-    wants_list = bool(args) and args[0].lower() in ("list", "pick", "ls")
-    if wants_list:
-        if not provider_name:
-            provider_name = _attach_state_provider(window_id)
-        await _post_attach_picker(
-            client, channel_id, user_id, window_id, provider_name or "", cwd
-        )
-        return
-
-    if not provider_name:
-        await _post_ephemeral(
-            client.chat_postEphemeral,
-            channel=channel_id,
-            user=user_id,
-            text=(
-                f"ccslack: couldn't detect an agent in `{window_id}` "
-                f"(running `{pane_cmd or 'nothing'}`). "
-                "Make sure the agent CLI is running in the pane."
-            ),
-        )
-        return
-
-    provider = get_provider_for_window(window_id, provider_name=provider_name)
-    if not provider.capabilities.supports_hookless_discovery:
-        await _post_ephemeral(
-            client.chat_postEphemeral,
-            channel=channel_id,
-            user=user_id,
-            text=(
-                f"ccslack: `{provider_name}` doesn't support session discovery. "
-                "Use `/ccslack resume` or `/ccslack restore` instead."
-            ),
-        )
-        return
-
-    # Primary: process-tree attribution (pane → agent → session).
-    # Falls back to cwd-based discovery (unclaimed, no age cap) when process
-    # attribution returns None.
-    event = None
-    if pane_tty and hasattr(provider, "discover_session_for_pane"):
-        event = await asyncio.to_thread(
-            provider.discover_session_for_pane, cwd, pane_tty
-        )
-    if event is None:
-        claimed_by_others = frozenset(
-            ws.session_id
-            for other_wid, ws in window_store.window_states.items()
-            if other_wid != window_id
-            and ws.session_id
-            and thread_router.has_window(other_wid)
-        )
-        event = await asyncio.to_thread(
-            provider.discover_transcript,
-            cwd,
-            window_id,
-            max_age=0,
-            exclude=claimed_by_others,
-        )
-    if event is None:
-        await _post_ephemeral(
-            client.chat_postEphemeral,
-            channel=channel_id,
-            user=user_id,
-            text=(
-                f"ccslack: no active `{provider_name}` session found in `{cwd}`. "
-                "Start the agent first, then re-run `/ccslack attach`."
-            ),
-        )
-        return
-
-    session_map_sync.register_hookless_session(
-        window_id,
-        event.session_id,
-        event.cwd,
-        event.transcript_path,
-        provider_name,
-    )
-    try:
-        await asyncio.to_thread(
-            session_map_sync.write_hookless_session_map,
-            window_id,
-            event.session_id,
-            event.cwd,
-            event.transcript_path,
-            provider_name,
-        )
-    except OSError:
-        logger.exception("attach: failed to write session_map for %s", window_id)
-
-    session_manager.set_window_provider(window_id, provider_name, cwd=event.cwd)
-
-    await _post_ephemeral(
-        client.chat_postEphemeral,
-        channel=channel_id,
-        user=user_id,
-        text=(
-            f":link: Attached `{provider_name}` session `{event.session_id[:12]}…` "
-            f"in `{event.cwd}` (tmux `{window_id}`)."
-        ),
-    )
-
-
-def _attach_state_provider(window_id: str) -> str:
-    """Best-effort provider name from the window's persisted state."""
-    view = session_manager.view_window(window_id)
-    return (view.provider_name if view else "") or ""
-
-
-async def _post_attach_picker(
-    client,  # noqa: ANN001
-    channel_id: str,
-    user_id: str,
-    window_id: str,
-    provider_name: str,
-    cwd: str,
-) -> None:
-    """Ephemeral session picker for /ccslack attach list."""
-    from ..providers import get_provider_for_window
-    from ..providers.base import SessionCandidate
-
-    candidates: list[SessionCandidate] = []
-    if provider_name:
-        provider = get_provider_for_window(window_id, provider_name=provider_name)
-        candidates = await asyncio.to_thread(provider.list_sessions_for_cwd, cwd, 6)
-    if not candidates:
-        await _post_ephemeral(
-            client.chat_postEphemeral,
-            channel=channel_id,
-            user=user_id,
-            text=(
-                f"ccslack: no recent sessions found in `{cwd}`"
-                + (f" for `{provider_name}`" if provider_name else "")
-                + ". Start the agent first, then re-run attach."
-            ),
-        )
-        return
-
-    from .resume import format_session_button_label
-
-    view = session_manager.view_window(window_id)
-    current_sid = (view.session_id if view else "") or ""
-    elements: list[dict[str, Any]] = []
-    for cand in candidates:
-        label = format_session_button_label(
-            cand.session_id,
-            cand.summary,
-            cand.mtime,
-            current_session_id=current_sid,
-            transcript_path=cand.transcript_path,
-        )
-        elements.append(
-            {
-                "type": "button",
-                "action_id": f"ccslack_attach_pick:{cand.session_id}",
-                "text": {"type": "plain_text", "text": label[:75]},
-                "value": window_id,
-            }
-        )
-    blocks: list[dict[str, Any]] = [
-        {
-            "type": "section",
-            "text": {
-                "type": "mrkdwn",
-                "text": (
-                    f":link: Pick a session to attach in <#{channel_id}> "
-                    f"({len(candidates)} recent in `{cwd}`)."
-                ),
-            },
-        },
-        {"type": "actions", "elements": elements},
-    ]
-    await _post_ephemeral(
-        client.chat_postEphemeral,
-        channel=channel_id,
-        user=user_id,
-        text=f"Attach picker — {len(candidates)} session(s)",
-        blocks=blocks,
-    )
-
-
-def _register_attach_pick_action(app) -> None:  # noqa: ANN001
-    """Wire the ccslack_attach_pick:<session_id> picker buttons."""
-    import re as _re
-
-    @app.action(_re.compile(r"^ccslack_attach_pick:.+$"))
-    async def on_attach_pick(ack, body, client) -> None:  # noqa: ANN001
-        await ack()
-        user_id = body.get("user", {}).get("id", "")
-        channel_id = body.get("channel", {}).get("id", "")
-        from .auth import is_authorized
-
-        if not is_authorized(user_id, channel_id) or not channel_id:
-            return
-        action_id = ""
-        window_id = ""
-        for action in body.get("actions", []) or []:
-            aid = action.get("action_id", "")
-            if aid.startswith("ccslack_attach_pick:"):
-                action_id = aid
-                window_id = action.get("value", "")
-                break
-        if not action_id or not window_id:
-            return
-        session_id = action_id.split(":", 1)[1]
-
-        from ..providers import get_provider_for_window
-        from ..session_map import session_map_sync
-
-        live = await tmux_manager.find_window_by_id(window_id)
-        view = session_manager.view_window(window_id)
-        cwd = ((live.cwd if live else "") or (view.cwd if view else "")) or ""
-        provider_name = (view.provider_name if view else "") or ""
-        if not provider_name and live is not None:
-            from ..providers import detect_provider_from_command
-
-            provider_name = detect_provider_from_command(live.pane_current_command or "")
-        provider = get_provider_for_window(window_id, provider_name=provider_name)
-        transcript = await asyncio.to_thread(
-            provider.resolve_session_transcript, session_id, cwd
-        )
-        if not transcript:
-            await _post_ephemeral(
-                client.chat_postEphemeral,
-                channel=channel_id,
-                user=user_id,
-                text=f"ccslack: couldn't resolve session `{session_id[:12]}…`.",
-            )
-            return
-        session_map_sync.register_hookless_session(
-            window_id, session_id, cwd, transcript, provider_name
-        )
-        try:
-            await asyncio.to_thread(
-                session_map_sync.write_hookless_session_map,
-                window_id,
-                session_id,
-                cwd,
-                transcript,
-                provider_name,
-            )
-        except OSError:
-            logger.exception("attach pick: session_map write failed for %s", window_id)
-        window_store.clear_session_switch_pending(window_id)
-        if provider_name:
-            session_manager.set_window_provider(window_id, provider_name, cwd=cwd)
-        await _post_ephemeral(
-            client.chat_postEphemeral,
-            channel=channel_id,
-            user=user_id,
-            text=(
-                f":link: Attached `{provider_name}` session "
-                f"`{session_id[:12]}…` (tmux `{window_id}`)."
-            ),
-        )
-
-
-async def _handle_upgrade(
-    client,  # noqa: ANN001
-    channel_id: str,
-    user_id: str,
-) -> None:
-    """``/ccslack upgrade`` — git pull + uv sync in place, then restart.
-
-    Meta-channel only. Upgrades the local install, and when this host runs
-    as a fleet router (CCSLACK_WORKERS configured), best-effort upgrades
-    every configured worker over SSH (same repo path assumed), then
-    restarts each service. Progress is posted as it goes; the final
-    report lands before the local restart bounces the process.
-    """
-    from .auth import is_meta_authorized
-
-    if not is_meta_authorized(user_id):
-        return
-
-    await _post_ephemeral(
-        client.chat_postEphemeral,
-        channel=channel_id,
-        user=user_id,
-        text=":rocket: ccslack upgrade starting…",
-    )
-
-    results: list[str] = []
-    results.append(await _upgrade_local())
-
-    # Fleet: upgrade every configured worker over SSH (router case).
-    from ..config import config as _cfg
-
-    if _cfg.workers_raw:
-        from ..router_link import parse_workers
-
-        specs = parse_workers(_cfg.workers_raw, _cfg.link_port)
-        for spec in specs:
-            results.append(await _upgrade_worker(spec.host, spec.ssh_target))
-    else:
-        results.append("fleet: no workers configured (local-only install)")
-
-    summary = "\n".join(results)
-    await _post_ephemeral(
-        client.chat_postEphemeral,
-        channel=channel_id,
-        user=user_id,
-        text=f":rocket: upgrade report:\n{summary}",
-    )
-
-    # Restart LAST so the report lands first. Best-effort chain; the
-    # SIGTERM fallback relies on systemd Restart=on-failure bouncing us.
-    import subprocess
-
-    for cmd in (
-        ["sudo", "-n", "systemctl", "restart", "ccslack"],
-        ["systemctl", "--user", "restart", "ccslack"],
-    ):
-        if subprocess.run(cmd, timeout=30, capture_output=True).returncode == 0:
-            await _post_ephemeral(
-                client.chat_postEphemeral,
-                channel=channel_id,
-                user=user_id,
-                text=":arrows_counterclockwise: ccslack restarting (new code).",
-            )
-            return
-
-    import os
-    import signal
-
-    await _post_ephemeral(
-        client.chat_postEphemeral,
-        channel=channel_id,
-        user=user_id,
-        text=":arrows_counterclockwise: restarting via self-signal.",
-    )
-    os.kill(os.getpid(), signal.SIGTERM)
-
-
-def _ccslack_repo_dir() -> Path | None:
-    """Locate the ccslack repo root (contains pyproject.toml + src/ccslack)."""
-    for candidate in (Path.cwd(), *Path(__file__).resolve().parents):
-        if (candidate / "pyproject.toml").is_file() and (
-            candidate / "src" / "ccslack"
-        ).is_dir():
-            return candidate
-    return None
-
-
-async def _upgrade_local() -> str:
-    """git pull --ff-only + uv sync in the local repo. Returns a report line."""
-    import subprocess
-
-    repo = _ccslack_repo_dir()
-    if repo is None:
-        return ":x: local: repo dir not found"
-
-    def _run(*args: str) -> tuple[int, str]:
-        proc = subprocess.run(
-            args, cwd=repo, capture_output=True, text=True, timeout=300
-        )
-        return proc.returncode, (proc.stdout + proc.stderr).strip()[-400:]
-
-    code, before = _run("git", "log", "-1", "--oneline")
-    if code != 0:
-        return f":x: local: git not available ({before})"
-
-    code, pull = _run("git", "pull", "--ff-only")
-    if code != 0:
-        return (
-            f":x: local: `git pull --ff-only` failed — resolve manually\n```{pull}```"
-        )
-
-    code, after = _run("git", "log", "-1", "--oneline")
-    code, sync = _run("uv", "sync", "--extra", "dev")
-    if code != 0:
-        return f":x: local: `uv sync` failed\n```{sync}```"
-
-    from ..config import config as _cfg
-
-    return (
-        f":white_check_mark: local `{_cfg.host_name}`: "
-        f"{before.strip()} → {after.strip()}"
-    )
-
-
-async def _upgrade_worker(host: str, ssh_target: str) -> str:
-    """Best-effort upgrade of a fleet worker over plain SSH. Report line."""
-    import subprocess
-
-    repo = _ccslack_repo_dir()
-    remote_dir = str(repo) if repo else "~/ccslack"
-    remote = f"cd {remote_dir} && git pull --ff-only && uv sync --extra dev"
-    try:
-        proc = subprocess.run(
-            [
-                "ssh",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=10",
-                ssh_target,
-                remote,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return f":x: {host}: ssh failed ({exc})"
-    if proc.returncode != 0:
-        out = (proc.stdout + proc.stderr).strip()[-300:]
-        return f":x: {host}: upgrade failed\n```{out}```"
-
-    # Best-effort remote restart (never fatal).
-    subprocess.run(
-        [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            ssh_target,
-            "sudo -n systemctl restart ccslack 2>/dev/null"
-            " || systemctl --user restart ccslack",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    return f":white_check_mark: {host}: pulled + synced (restart attempted)"
 
 
 async def _handle_echo_toggle(

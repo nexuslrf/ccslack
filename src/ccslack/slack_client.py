@@ -162,11 +162,11 @@ class BoltSlackClient:
     threaded into handlers as a ``SlackClient``.
     """
 
-    def __init__(self, web_client: AsyncWebClient) -> None:
+    def __init__(self, web_client: AsyncWebClient | SlackClient) -> None:
         self._web = web_client
 
     @property
-    def web_client(self) -> AsyncWebClient:
+    def web_client(self) -> AsyncWebClient | SlackClient:
         """Underlying ``AsyncWebClient`` — escape hatch for SDK-only helpers."""
         return self._web
 
@@ -555,7 +555,7 @@ _DEFAULT_RETURNS: dict[str, Any] = {}
 def unwrap_web_client(client: SlackClient) -> AsyncWebClient:
     """Return the underlying ``AsyncWebClient`` from a ``SlackClient``."""
     if isinstance(client, BoltSlackClient):
-        return client.web_client
+        return cast(AsyncWebClient, client.web_client)
     return cast(AsyncWebClient, client)
 
 

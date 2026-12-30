@@ -24,7 +24,7 @@ import io
 import re
 import structlog
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from slack_sdk.errors import SlackApiError
 
@@ -432,9 +432,10 @@ async def _post_native_tables(
     chat.postMessage. Returns True if all tables were posted; False when any
     table exceeded native limits (caller should fall back to PNG).
     """
-    table_dicts = [markdown_to_table_block(b) for b in blocks]
-    if any(t is None for t in table_dicts):
+    raw_tables = [markdown_to_table_block(b) for b in blocks]
+    if any(t is None for t in raw_tables):
         return False  # at least one table exceeds native limits — fall back
+    table_dicts: list[dict[str, Any]] = [t for t in raw_tables if t is not None]
 
     from . import purge
     from ..slack_sender import post_blocks_or_none
@@ -479,9 +480,10 @@ def split_into_table_messages(text: str) -> list[tuple[list[dict], str]] | None:
     if not tables:
         return None
     # Any oversized table → let the offer-button flow handle it (PNG render).
-    table_dicts = [markdown_to_table_block(t) for t in tables]
-    if any(t is None for t in table_dicts):
+    raw_tables = [markdown_to_table_block(t) for t in tables]
+    if any(t is None for t in raw_tables):
         return None
+    table_dicts: list[dict[str, Any]] = [t for t in raw_tables if t is not None]
 
     messages: list[tuple[list[dict], str]] = []
     cursor = 0

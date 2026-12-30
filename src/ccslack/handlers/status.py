@@ -193,7 +193,10 @@ async def ensure_status_message(
         result = await client.chat_postMessage(
             channel=channel_id, text=fallback, blocks=blocks
         )
-        ts = result.get("ts") if hasattr(result, "get") else result["ts"]
+        raw_ts = result.get("ts") if hasattr(result, "get") else result["ts"]
+        if not raw_ts:
+            return None
+        ts = str(raw_ts)
     except SlackApiError as exc:
         error = exc.response.get("error") if exc.response else str(exc)
         if _prune_if_channel_gone(channel_id, window_id, error):
