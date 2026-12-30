@@ -199,6 +199,9 @@ class WindowState:
     # Slack ts of the pinned status message in the bound channel. Persisted so
     # ``chat.update`` can target the right message after bot restarts.
     status_message_ts: str = ""
+    # Slack ts of the currently open toolbar message in the bound channel.
+    # Persisted so a new toolbar after a bot restart still closes the old one.
+    toolbar_message_ts: str = ""
     # Last-known status label rendered to the pinned status message
     # (active/idle/done/dead). Persisted so polling can dedup updates.
     status_state: str = "idle"
@@ -258,6 +261,8 @@ class WindowState:
             d["gemini_external_warned"] = True
         if self.status_message_ts:
             d["status_message_ts"] = self.status_message_ts
+        if self.toolbar_message_ts:
+            d["toolbar_message_ts"] = self.toolbar_message_ts
         if self.status_state and self.status_state != "idle":
             d["status_state"] = self.status_state
         if self.created_at:
@@ -306,6 +311,7 @@ class WindowState:
             worktree_branch=data.get("worktree_branch"),
             gemini_external_warned=data.get("gemini_external_warned", False),
             status_message_ts=data.get("status_message_ts", ""),
+            toolbar_message_ts=data.get("toolbar_message_ts", ""),
             status_state=data.get("status_state", "idle"),
             created_at=data.get("created_at", 0.0),
             echo_user_input=data.get("echo_user_input", False),

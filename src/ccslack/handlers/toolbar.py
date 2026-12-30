@@ -31,6 +31,7 @@ https://man7.org/linux/man-pages/man1/tmux.1.html#KEY_BINDINGS.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 import structlog
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ from slack_sdk.errors import SlackApiError
 from ..session import session_manager
 from ..thread_router import thread_router
 from ..tmux_manager import tmux_manager
+from ..window_state_store import window_store
 from ..utils import task_done_callback
 
 if TYPE_CHECKING:
@@ -199,8 +201,10 @@ class _ToolbarSession:
     refresh_task: asyncio.Task[None] | None = field(default=None, repr=False)
 
 
-# Keyed by message ts — a channel can hold more than one open toolbar.
+# Keyed by message ts — at most one active toolbar per channel at any time.
 _active_toolbars: dict[str, _ToolbarSession] = {}
+# Serializes open/close per channel so concurrent callers cannot post two toolbars.
+_channel_locks: dict[str, asyncio.Lock] = {}
 
 
 def build_toolbar_blocks(
@@ -285,6 +289,67 @@ def build_toolbar_blocks(
     return blocks, fallback
 
 
+def _channel_window_ids(channel_id: str, window_id: str = "") -> set[str]:
+    wids: set[str] = set()
+    if window_id:
+        wids.add(window_id)
+    bound = thread_router.get_window_for_channel(channel_id)
+    if bound:
+        wids.add(bound)
+    return wids
+
+
+def _set_persisted_toolbar_ts(window_id: str, ts: str) -> None:
+    state = window_store.window_states.get(window_id)
+    if state is None or state.toolbar_message_ts == ts:
+        return
+    state.toolbar_message_ts = ts
+    session_manager._save_state()
+
+
+def _clear_persisted_toolbar_ts(window_id: str, *, expected_ts: str = "") -> None:
+    state = window_store.window_states.get(window_id)
+    if state is None or not state.toolbar_message_ts:
+        return
+    if expected_ts and state.toolbar_message_ts != expected_ts:
+        return
+    state.toolbar_message_ts = ""
+    session_manager._save_state()
+
+
+async def close_channel_toolbars(
+    client,  # noqa: ANN001 — Bolt-provided AsyncWebClient
+    channel_id: str,
+    *,
+    window_id: str = "",
+    label: str = "toolbar",
+) -> int:
+    """Close all open toolbars in *channel_id* (including any persisted pre-restart ts).
+
+    Returns the number of toolbar messages closed.
+    """
+    from ..slack_sender import safe_close_message
+
+    target_ts: list[str] = []
+    seen: set[str] = set()
+    for ts, session in list(_active_toolbars.items()):
+        if session.channel_id == channel_id and ts not in seen:
+            seen.add(ts)
+            target_ts.append(ts)
+    wids = _channel_window_ids(channel_id, window_id)
+    for wid in wids:
+        state = window_store.window_states.get(wid)
+        if state and state.toolbar_message_ts and state.toolbar_message_ts not in seen:
+            seen.add(state.toolbar_message_ts)
+            target_ts.append(state.toolbar_message_ts)
+        _clear_persisted_toolbar_ts(wid)
+    for ts in target_ts:
+        _stop_refresh(ts)
+        with contextlib.suppress(Exception):
+            await safe_close_message(client, channel=channel_id, ts=ts, label=label)
+    return len(target_ts)
+
+
 async def open_toolbar(
     client,  # noqa: ANN001 — Bolt-provided AsyncWebClient
     channel_id: str,
@@ -292,36 +357,42 @@ async def open_toolbar(
 ) -> str | None:
     """Post the toolbar message in the channel and start its live-text refresh.
 
-    Returns the new message ts (or None on post failure).
+    Enforces at most one open toolbar per channel by closing any previously open
+    toolbar(s) in *channel_id* before posting the new one. Returns the new
+    message ts (or None on post failure).
     """
-    pane = await _capture_pane_snippet(window_id)
-    blocks, fallback = build_toolbar_blocks(window_id, pane)
-    try:
-        result = await client.chat_postMessage(
-            channel=channel_id, text=fallback, blocks=blocks
-        )
-    except SlackApiError as exc:
-        logger.warning(
-            "toolbar post failed: %s",
-            exc.response.get("error") if exc.response else exc,
-        )
-        return None
-    ts = result.get("ts") if hasattr(result, "get") else result["ts"]
-    if not ts:
-        return None
+    lock = _channel_locks.setdefault(channel_id, asyncio.Lock())
+    async with lock:
+        await close_channel_toolbars(client, channel_id, window_id=window_id)
+        pane = await _capture_pane_snippet(window_id)
+        blocks, fallback = build_toolbar_blocks(window_id, pane)
+        try:
+            result = await client.chat_postMessage(
+                channel=channel_id, text=fallback, blocks=blocks
+            )
+        except SlackApiError as exc:
+            logger.warning(
+                "toolbar post failed: %s",
+                exc.response.get("error") if exc.response else exc,
+            )
+            return None
+        ts = result.get("ts") if hasattr(result, "get") else result["ts"]
+        if not ts:
+            return None
 
-    session = _ToolbarSession(
-        channel_id=channel_id,
-        window_id=window_id,
-        message_ts=ts,
-        last_pane_hash=_hash_pane(pane),
-    )
-    _active_toolbars[ts] = session
-    session.refresh_task = asyncio.create_task(
-        _refresh_loop(client, ts), name=f"ccslack-toolbar-refresh-{ts}"
-    )
-    session.refresh_task.add_done_callback(task_done_callback)
-    return ts
+        session = _ToolbarSession(
+            channel_id=channel_id,
+            window_id=window_id,
+            message_ts=ts,
+            last_pane_hash=_hash_pane(pane),
+        )
+        _active_toolbars[ts] = session
+        _set_persisted_toolbar_ts(window_id, ts)
+        session.refresh_task = asyncio.create_task(
+            _refresh_loop(client, ts), name=f"ccslack-toolbar-refresh-{ts}"
+        )
+        session.refresh_task.add_done_callback(task_done_callback)
+        return ts
 
 
 async def _refresh_loop(client: SlackClient, ts: str) -> None:
@@ -339,6 +410,7 @@ async def _refresh_loop(client: SlackClient, ts: str) -> None:
         live_window = await tmux_manager.find_window_by_id(session.window_id)
         if live_window is None:
             _active_toolbars.pop(ts, None)
+            _clear_persisted_toolbar_ts(session.window_id, expected_ts=ts)
             return
 
         pane = await _capture_pane_snippet(session.window_id, session.snippet_lines)
@@ -358,6 +430,7 @@ async def _refresh_loop(client: SlackClient, ts: str) -> None:
             if error == "message_not_found":
                 # User deleted the toolbar — drop the session and stop.
                 _active_toolbars.pop(ts, None)
+                _clear_persisted_toolbar_ts(session.window_id, expected_ts=ts)
                 return
             logger.debug("toolbar chat.update failed (%s)", error)
 
@@ -447,6 +520,8 @@ def register(app: AsyncApp) -> None:
         # Stop the live-text refresh before removing the message so the loop
         # never races a chat.update against the delete.
         _stop_refresh(ts)
+        for wid in _channel_window_ids(channel_id):
+            _clear_persisted_toolbar_ts(wid, expected_ts=ts)
         # Lazy: shared close helper lives in slack_sender; pulling at call
         # site keeps the toolbar import graph thin.
         from ..slack_sender import safe_close_message
@@ -507,6 +582,7 @@ def _extract_window_id(body: dict[str, Any], action_id: str) -> str:
 __all__ = [
     "REFRESH_INTERVAL",
     "build_toolbar_blocks",
+    "close_channel_toolbars",
     "open_toolbar",
     "register",
 ]

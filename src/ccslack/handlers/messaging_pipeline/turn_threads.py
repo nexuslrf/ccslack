@@ -21,7 +21,6 @@ turns (any orphaned parent just keeps its "running…" text, harmless).
 
 from __future__ import annotations
 
-import contextlib
 import structlog
 import time
 from dataclasses import dataclass, field
@@ -49,27 +48,16 @@ async def _close_auto_toolbar(client: SlackClient, window_id: str) -> None:
     _prompt_sent, opened, _notified = entry
     if not opened:
         return
-    # Lazy: toolbar._stop_refresh + safe_close_message close the live toolbar.
-    from ..toolbar import _active_toolbars, _stop_refresh
-    from ...slack_sender import safe_close_message
+    # Lazy: close any active/persisted toolbar for this channel.
+    from ..toolbar import close_channel_toolbars
     from ...thread_router import thread_router
 
     channel_id = thread_router.get_channel_for_window(window_id) or ""
     if not channel_id:
         return
-    # Find the toolbar message ts — it's the active toolbar for this channel.
-    for ts, session in list(_active_toolbars.items()):
-        if session.window_id == window_id:
-            _stop_refresh(ts)
-            with contextlib.suppress(Exception):
-                await safe_close_message(
-                    client,
-                    channel=channel_id,
-                    ts=ts,
-                    label="auto-toolbar",
-                )
-            _active_toolbars.pop(ts, None)
-            break
+    await close_channel_toolbars(
+        client, channel_id, window_id=window_id, label="auto-toolbar"
+    )
 
 
 def _parent_blocks(text: str) -> list[dict]:
