@@ -24,12 +24,13 @@ import contextlib
 import json
 import structlog
 import time
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Literal
 
 from slack_sdk.errors import SlackApiError
 
 from ..config import config
-from ..utils import atomic_write_json
+from ..utils import atomic_write_json, task_done_callback
 
 if TYPE_CHECKING:
     from slack_bolt.async_app import AsyncApp
@@ -42,6 +43,13 @@ logger = structlog.get_logger()
 # keeps burst bursts under the threshold; the ratelimited retry below handles
 # the rare case where a long purge still triggers a 429.
 _DELETE_INTERVAL = 0.2
+_MAX_RATE_LIMIT_RETRIES = 4
+_PACER_TIER3_FLOOR = 1.2
+_PACER_MAX_GAP = 5.0
+_PACER_DECAY_STREAK = 10
+_FAST_PURGE_WAIT = 3.0
+
+_DeleteOutcome = Literal["deleted", "gone", "failed", "cancelled"]
 
 # Cap ledger entries kept per channel (oldest dropped) so purge.json stays small.
 _MAX_LEDGER_PER_CHANNEL = 2000
@@ -107,6 +115,12 @@ def reset_for_testing() -> None:
     _autopurge.clear()
     _round.clear()
     _button_posted.clear()
+    for job in list(_active_jobs.values()):
+        job.cancel_event.set()
+        if job.task is not None and not job.task.done():
+            job.task.cancel()
+    _active_jobs.clear()
+    _pacer.reset()
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +180,98 @@ def record(
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class PurgeJob:
+    """Live state of an in-flight channel purge."""
+
+    channel_id: str
+    user_id: str
+    description: str
+    started_at: float = field(default_factory=time.monotonic)
+    deleted: int = 0
+    failed: int = 0
+    status: Literal["running", "done", "cancelled"] = "running"
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    task: asyncio.Task[None] | None = field(default=None, repr=False)
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self.cancel_event.is_set()
+
+
+_active_jobs: dict[str, PurgeJob] = {}
+
+
+class _DeletePacer:
+    """Workspace-wide adaptive delete pacer shared across all purge operations."""
+
+    def __init__(self) -> None:
+        self._lock: asyncio.Lock | None = None
+        self._next_slot: float = 0.0
+        self._adaptive_gap: float = 0.0
+        self._success_streak: int = 0
+
+    def _get_lock(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    def reset(self) -> None:
+        self._lock = None
+        self._next_slot = 0.0
+        self._adaptive_gap = 0.0
+        self._success_streak = 0
+
+    def _current_gap(self) -> float:
+        return max(self._adaptive_gap, _DELETE_INTERVAL)
+
+    async def wait_turn(self, cancel: asyncio.Event | None = None) -> bool:
+        if cancel is not None and cancel.is_set():
+            return False
+        async with self._get_lock():
+            if cancel is not None and cancel.is_set():
+                return False
+            now = time.monotonic()
+            wait = self._next_slot - now
+            if wait > 0 and not await _cancellable_sleep(wait, cancel):
+                return False
+            self._next_slot = max(time.monotonic(), self._next_slot) + self._current_gap()
+            return True
+
+    def note_success(self) -> None:
+        self._success_streak += 1
+        if self._adaptive_gap > 0 and self._success_streak >= _PACER_DECAY_STREAK:
+            self._success_streak = 0
+            next_gap = self._adaptive_gap * 0.9
+            self._adaptive_gap = next_gap if next_gap > _DELETE_INTERVAL else 0.0
+
+    def note_rate_limit(self, retry_after: float) -> float:
+        delay = max(0.5, retry_after + 0.5)
+        self._success_streak = 0
+        self._adaptive_gap = min(
+            max(self._adaptive_gap * 1.5, _PACER_TIER3_FLOOR), _PACER_MAX_GAP
+        )
+        self._next_slot = max(self._next_slot, time.monotonic() + delay)
+        return delay
+
+
+_pacer = _DeletePacer()
+
+
+async def _cancellable_sleep(seconds: float, cancel: asyncio.Event | None) -> bool:
+    """Sleep for *seconds*, returning False early if *cancel* fires."""
+    if seconds <= 0:
+        return not (cancel is not None and cancel.is_set())
+    if cancel is None:
+        await asyncio.sleep(seconds)
+        return True
+    try:
+        await asyncio.wait_for(cancel.wait(), timeout=seconds)
+        return False
+    except TimeoutError:
+        return True
+
+
 def _retry_after(exc: SlackApiError) -> float:
     """Extract the Retry-After seconds from a ratelimited SlackApiError."""
     with contextlib.suppress(Exception):
@@ -174,67 +280,107 @@ def _retry_after(exc: SlackApiError) -> float:
     return 1.0
 
 
-async def _delete_one_message(client: SlackClient, channel_id: str, ts: str) -> None:
-    """Delete one message; if rate-limited, sleep and retry once."""
-    for attempt in range(2):
+async def _delete_one_message(
+    client: SlackClient,
+    channel_id: str,
+    ts: str,
+    *,
+    cancel: asyncio.Event | None = None,
+) -> _DeleteOutcome:
+    """Delete one message via the workspace pacer with adaptive 429 retries."""
+    for attempt in range(_MAX_RATE_LIMIT_RETRIES):
+        if not await _pacer.wait_turn(cancel):
+            return "cancelled"
         try:
             await client.chat_delete(channel=channel_id, ts=ts)
-            return
+            _pacer.note_success()
+            return "deleted"
         except SlackApiError as exc:
             error = exc.response.get("error") if exc.response else str(exc)
             if error in ("message_not_found", "already_deleted"):
-                return
-            if error == "ratelimited" and attempt == 0:
-                delay = _retry_after(exc) + 0.5
+                return "gone"
+            if error == "ratelimited" and attempt < _MAX_RATE_LIMIT_RETRIES - 1:
+                delay = _pacer.note_rate_limit(_retry_after(exc))
                 logger.debug(
-                    "purge: rate limited on chat.delete, retrying in %.1fs", delay
+                    "purge: rate limited on chat.delete, backing off %.1fs", delay
                 )
-                await asyncio.sleep(delay)
                 continue
             logger.debug("purge: chat.delete %s failed: %s", ts, error)
-            return
+            return "failed"
+    return "failed"
 
 
-async def _delete_one_file(client: SlackClient, file_id: str) -> None:
-    """Delete one file; if rate-limited, sleep and retry once."""
-    for attempt in range(2):
+async def _delete_one_file(
+    client: SlackClient, file_id: str, *, cancel: asyncio.Event | None = None
+) -> _DeleteOutcome:
+    """Delete one file via the workspace pacer with adaptive 429 retries."""
+    for attempt in range(_MAX_RATE_LIMIT_RETRIES):
+        if not await _pacer.wait_turn(cancel):
+            return "cancelled"
         try:
             await client.files_delete(file=file_id)
-            return
+            _pacer.note_success()
+            return "deleted"
         except SlackApiError as exc:
             error = exc.response.get("error") if exc.response else str(exc)
             if error in ("file_not_found", "file_deleted"):
-                return
-            if error == "ratelimited" and attempt == 0:
-                delay = _retry_after(exc) + 0.5
+                return "gone"
+            if error == "ratelimited" and attempt < _MAX_RATE_LIMIT_RETRIES - 1:
+                delay = _pacer.note_rate_limit(_retry_after(exc))
                 logger.debug(
-                    "purge: rate limited on files.delete, retrying in %.1fs", delay
+                    "purge: rate limited on files.delete, backing off %.1fs", delay
                 )
-                await asyncio.sleep(delay)
                 continue
             logger.debug("purge: files.delete %s failed: %s", file_id, error)
-            return
+            return "failed"
+    return "failed"
+
+
+def _record_outcome(outcome: _DeleteOutcome, job: PurgeJob | None) -> int:
+    if outcome == "deleted":
+        if job is not None:
+            job.deleted += 1
+        return 1
+    if outcome == "failed" and job is not None:
+        job.failed += 1
+    return 0
 
 
 async def _delete_entries(
-    client: SlackClient, channel_id: str, entries: list[dict[str, Any]]
-) -> int:
-    """Delete each entry's message (and its uploaded file). Best-effort count.
+    client: SlackClient,
+    channel_id: str,
+    entries: list[dict[str, Any]],
+    *,
+    job: PurgeJob | None = None,
+) -> tuple[int, set[str]]:
+    """Delete entries and return ``(deleted_count, droppable_ts_set)``.
 
-    Paces deletions at _DELETE_INTERVAL seconds apart to stay within Slack's
-    Tier 3 rate limit; retries once on 429 using the Retry-After header.
+    Only entries whose message was confirmed deleted or already gone are included
+    in ``droppable_ts_set``; failed entries remain in the ledger for retry.
     """
+    cancel = job.cancel_event if job is not None else None
     deleted = 0
+    droppable: set[str] = set()
     for entry in entries:
+        if cancel is not None and cancel.is_set():
+            break
         ts = entry.get("ts")
-        if ts:
-            await _delete_one_message(client, channel_id, ts)
         file_id = entry.get("file")
+        msg_outcome: _DeleteOutcome = "gone"
+        if ts:
+            msg_outcome = await _delete_one_message(client, channel_id, ts, cancel=cancel)
+            if msg_outcome == "cancelled":
+                break
+            deleted += _record_outcome(msg_outcome, job)
         if file_id:
-            await _delete_one_file(client, file_id)
-        deleted += 1
-        await asyncio.sleep(_DELETE_INTERVAL)
-    return deleted
+            file_outcome = await _delete_one_file(client, file_id, cancel=cancel)
+            if file_outcome == "cancelled":
+                break
+            if not ts:
+                deleted += _record_outcome(file_outcome, job)
+        if ts and msg_outcome in ("deleted", "gone"):
+            droppable.add(ts)
+    return deleted, droppable
 
 
 def _drop_entries(channel_id: str, ts_set: set[str]) -> None:
@@ -256,64 +402,88 @@ async def purge(
     count: int | None = None,
     since_seconds: float | None = None,
     before_seconds: float | None = None,
+    job: PurgeJob | None = None,
 ) -> int:
     """Delete recorded output in *channel_id*.
 
     ``count`` — the most recent N. ``since_seconds`` — posted within the last
     window. ``before_seconds`` — posted *longer* ago than the window (the
     opposite of ``since``; keeps the recent tail). Neither — everything
-    recorded. Returns the number deleted.
+    recorded. Returns the number confirmed deleted.
     """
     _ensure_loaded()
     entries = list(_ledger.get(channel_id, []))
-    if since_seconds is not None:
-        cutoff = time.time() - since_seconds
-        selected = [e for e in entries if _ts_age_ok(e["ts"], cutoff)]
-    elif before_seconds is not None:
-        cutoff = time.time() - before_seconds
-        # Opposite of since: keep entries NEWER than the cutoff, delete older.
-        selected = [e for e in entries if not _ts_age_ok(e["ts"], cutoff)]
-    elif count is not None:
-        selected = entries[-count:]
-    else:
-        selected = entries
+    selected = _select_ledger_entries(
+        entries,
+        count=count,
+        since_seconds=since_seconds,
+        before_seconds=before_seconds,
+    )
     deleted = 0
-
-    # On any non-N purge (all / since / before), sweep orphan replies inside
-    # the SELECTED ledger-known thread parents BEFORE deleting the parents —
-    # conversations.replies requires the parent to still exist; once deleted,
-    # the replies become unreachable. before only selects parents older than
-    # the cutoff, so recent threads are untouched.
     if count is None:
-        thread_parents = [e["ts"] for e in selected if e.get("kind") == "thread_parent"]
-        if thread_parents:
-            bot_id = ""
-            with contextlib.suppress(SlackApiError):
-                auth = await client.auth_test()
-                bot_id = (auth.get("bot_id") or "") if auth else ""
-            if bot_id:
-                for parent_ts in thread_parents:
-                    deleted += await _delete_thread_replies(
-                        client, channel_id, parent_ts, bot_id
-                    )
-
-    if selected:
-        deleted += await _delete_entries(client, channel_id, selected)
-        _drop_entries(channel_id, {e["ts"] for e in selected})
-    # The UNwindowed orphan-scan is for a FULL purge only — it deletes every
-    # bot message in the channel regardless of age. since/before run their own
-    # AGE-FILTERED history scan instead: the ledger is often empty for old
-    # messages (predating the ledger, dropped by earlier purges, previous bot
-    # instances), so window purges must rely on Slack's own message timestamps.
+        deleted += await _sweep_selected_thread_parents(
+            client, channel_id, selected, job=job
+        )
+    if selected and not (job and job.is_cancelled):
+        n_del, droppable = await _delete_entries(client, channel_id, selected, job=job)
+        deleted += n_del
+        if droppable:
+            _drop_entries(channel_id, droppable)
+    if job and job.is_cancelled:
+        return deleted
     if count is None and since_seconds is None and before_seconds is None:
-        deleted += await _purge_scan_history(client, channel_id)
+        deleted += await _purge_scan_history(client, channel_id, job=job)
     elif before_seconds is not None:
         deleted += await _purge_scan_history_windowed(
-            client, channel_id, min_age=before_seconds
+            client, channel_id, min_age=before_seconds, job=job
         )
     elif since_seconds is not None:
         deleted += await _purge_scan_history_windowed(
-            client, channel_id, max_age=since_seconds
+            client, channel_id, max_age=since_seconds, job=job
+        )
+    return deleted
+
+
+def _select_ledger_entries(
+    entries: list[dict[str, Any]],
+    *,
+    count: int | None,
+    since_seconds: float | None,
+    before_seconds: float | None,
+) -> list[dict[str, Any]]:
+    if since_seconds is not None:
+        cutoff = time.time() - since_seconds
+        return [e for e in entries if _ts_age_ok(e["ts"], cutoff)]
+    if before_seconds is not None:
+        cutoff = time.time() - before_seconds
+        return [e for e in entries if not _ts_age_ok(e["ts"], cutoff)]
+    if count is not None:
+        return entries[-count:]
+    return entries
+
+
+async def _sweep_selected_thread_parents(
+    client: SlackClient,
+    channel_id: str,
+    selected: list[dict[str, Any]],
+    *,
+    job: PurgeJob | None = None,
+) -> int:
+    thread_parents = [e["ts"] for e in selected if e.get("kind") == "thread_parent"]
+    if not thread_parents:
+        return 0
+    bot_id = ""
+    with contextlib.suppress(SlackApiError):
+        auth = await client.auth_test()
+        bot_id = (auth.get("bot_id") or "") if auth else ""
+    if not bot_id:
+        return 0
+    deleted = 0
+    for parent_ts in thread_parents:
+        if job and job.is_cancelled:
+            break
+        deleted += await _delete_thread_replies(
+            client, channel_id, parent_ts, bot_id, job=job
         )
     return deleted
 
@@ -335,16 +505,24 @@ def _status_preserved_ts(channel_id: str) -> set[str]:
 
 
 async def _delete_thread_replies(
-    client: SlackClient, channel_id: str, thread_ts: str, bot_id: str
+    client: SlackClient,
+    channel_id: str,
+    thread_ts: str,
+    bot_id: str,
+    *,
+    job: PurgeJob | None = None,
 ) -> int:
     """Delete all bot-owned replies in a thread (cursor-paginated).
 
     ``conversations.replies`` always includes the parent as the first message;
     skip it here since the caller already handled the parent.
     """
+    cancel = job.cancel_event if job is not None else None
     deleted = 0
     cursor: str | None = None
     while True:
+        if cancel is not None and cancel.is_set():
+            break
         kwargs: dict[str, Any] = {"channel": channel_id, "ts": thread_ts, "limit": 200}
         if cursor:
             kwargs["cursor"] = cursor
@@ -354,14 +532,15 @@ async def _delete_thread_replies(
             break
         messages = (result.get("messages") or []) if result else []
         for msg in messages:
+            if cancel is not None and cancel.is_set():
+                return deleted
             ts = msg.get("ts", "")
-            if not ts or ts == thread_ts:
-                continue  # skip the parent (always first in the list)
-            if msg.get("bot_id") != bot_id:
+            if not ts or ts == thread_ts or msg.get("bot_id") != bot_id:
                 continue
-            await _delete_one_message(client, channel_id, ts)
-            deleted += 1
-            await asyncio.sleep(_DELETE_INTERVAL)
+            outcome = await _delete_one_message(client, channel_id, ts, cancel=cancel)
+            if outcome == "cancelled":
+                return deleted
+            deleted += _record_outcome(outcome, job)
         if not result or not result.get("has_more"):
             break
         cursor = (result.get("response_metadata") or {}).get("next_cursor") or None
@@ -376,8 +555,11 @@ async def _scan_history_page(
     bot_id: str,
     preserved: set[str],
     cursor: str | None,
+    *,
+    job: PurgeJob | None = None,
 ) -> tuple[int, str | None]:
     """Fetch one page of history, delete matching bot messages, return (count, next_cursor)."""
+    cancel = job.cancel_event if job is not None else None
     kwargs: dict[str, Any] = {"channel": channel_id, "limit": 200}
     if cursor:
         kwargs["cursor"] = cursor
@@ -385,15 +567,19 @@ async def _scan_history_page(
     messages = (result.get("messages") or []) if result else []
     deleted = 0
     for msg in messages:
+        if cancel is not None and cancel.is_set():
+            return deleted, None
         ts = msg.get("ts", "")
         if not ts or ts in preserved or msg.get("bot_id") != bot_id:
             continue
-        await _delete_one_message(client, channel_id, ts)
-        deleted += 1
-        await asyncio.sleep(_DELETE_INTERVAL)
-        # Also sweep any thread replies that conversations.history doesn't return.
+        outcome = await _delete_one_message(client, channel_id, ts, cancel=cancel)
+        if outcome == "cancelled":
+            return deleted, None
+        deleted += _record_outcome(outcome, job)
         if msg.get("reply_count", 0) > 0:
-            deleted += await _delete_thread_replies(client, channel_id, ts, bot_id)
+            deleted += await _delete_thread_replies(
+                client, channel_id, ts, bot_id, job=job
+            )
     next_cursor: str | None = None
     if result and result.get("has_more"):
         next_cursor = (result.get("response_metadata") or {}).get("next_cursor") or None
@@ -425,8 +611,10 @@ async def _delete_if_in_window(
     *,
     min_age: float | None,
     max_age: float | None,
+    job: PurgeJob | None = None,
 ) -> int:
     """Delete one history message when it's a bot msg in the age window."""
+    cancel = job.cancel_event if job is not None else None
     ts = msg.get("ts", "")
     if (
         not ts
@@ -435,12 +623,14 @@ async def _delete_if_in_window(
         or not _in_time_window(ts, min_age=min_age, max_age=max_age)
     ):
         return 0
-    await _delete_one_message(client, channel_id, ts)
-    deleted = 1
-    await asyncio.sleep(_DELETE_INTERVAL)
-    # Thread replies aren't returned by conversations_history — sweep them.
-    if msg.get("reply_count", 0) > 0:
-        deleted += await _delete_thread_replies(client, channel_id, ts, bot_id)
+    outcome = await _delete_one_message(client, channel_id, ts, cancel=cancel)
+    if outcome == "cancelled":
+        return 0
+    deleted = _record_outcome(outcome, job)
+    if msg.get("reply_count", 0) > 0 and not (cancel and cancel.is_set()):
+        deleted += await _delete_thread_replies(
+            client, channel_id, ts, bot_id, job=job
+        )
     return deleted
 
 
@@ -450,14 +640,9 @@ async def _purge_scan_history_windowed(
     *,
     min_age: float | None = None,
     max_age: float | None = None,
+    job: PurgeJob | None = None,
 ) -> int:
-    """Scan channel history and delete bot messages in the requested age window.
-
-    Same orphan-catching purpose as _purge_scan_history but age-filtered — the
-    ledger can be empty for old messages (posted before the ledger existed,
-    dropped by earlier purges, or posted by a previous bot instance), so
-    since/before must rely on Slack's own message timestamps.
-    """
+    """Scan channel history and delete bot messages in the requested age window."""
     try:
         auth = await client.auth_test()
         bot_id = (auth.get("bot_id") or "") if auth else ""
@@ -469,6 +654,8 @@ async def _purge_scan_history_windowed(
     deleted = 0
     cursor: str | None = None
     while True:
+        if job and job.is_cancelled:
+            break
         try:
             kwargs: dict[str, Any] = {"channel": channel_id, "limit": 200}
             if cursor:
@@ -476,6 +663,8 @@ async def _purge_scan_history_windowed(
             result = await client.conversations_history(**kwargs)
             messages = (result.get("messages") or []) if result else []
             for msg in messages:
+                if job and job.is_cancelled:
+                    return deleted
                 deleted += await _delete_if_in_window(
                     client,
                     channel_id,
@@ -484,6 +673,7 @@ async def _purge_scan_history_windowed(
                     preserved,
                     min_age=min_age,
                     max_age=max_age,
+                    job=job,
                 )
             if result and result.get("has_more"):
                 cursor = (result.get("response_metadata") or {}).get(
@@ -498,13 +688,10 @@ async def _purge_scan_history_windowed(
     return deleted
 
 
-async def _purge_scan_history(client: SlackClient, channel_id: str) -> int:
-    """Scan channel history and delete unrecorded bot messages (historical orphans).
-
-    Fetches all messages posted by this bot in the channel and deletes any
-    not in the preserved set (the pinned status message). Catches messages
-    that predate the ledger or were posted without a record() call.
-    """
+async def _purge_scan_history(
+    client: SlackClient, channel_id: str, *, job: PurgeJob | None = None
+) -> int:
+    """Scan channel history and delete unrecorded bot messages (historical orphans)."""
     try:
         auth = await client.auth_test()
         bot_id = (auth.get("bot_id") or "") if auth else ""
@@ -517,9 +704,11 @@ async def _purge_scan_history(client: SlackClient, channel_id: str) -> int:
     deleted = 0
     cursor: str | None = None
     while True:
+        if job and job.is_cancelled:
+            break
         try:
             count, cursor = await _scan_history_page(
-                client, channel_id, bot_id, preserved, cursor
+                client, channel_id, bot_id, preserved, cursor, job=job
             )
             deleted += count
         except SlackApiError:
@@ -553,8 +742,9 @@ async def purge_round(client: SlackClient, channel_id: str, round_id: int) -> in
         for e in ledger
         if e["round"] == round_id and e["kind"] in ("answer", "control")
     ]
-    deleted = await _delete_entries(client, channel_id, selected)
-    _drop_entries(channel_id, {e["ts"] for e in selected})
+    deleted, droppable = await _delete_entries(client, channel_id, selected)
+    if droppable:
+        _drop_entries(channel_id, droppable)
 
     if deleted:
         echo = next(
@@ -580,8 +770,9 @@ async def purge_thread(client: SlackClient, channel_id: str, parent_ts: str) -> 
     selected = [e for e in _ledger.get(channel_id, []) if e["thread"] == parent_ts]
     if parent_ts not in {e["ts"] for e in selected}:
         selected.append({"ts": parent_ts})  # the parent, even if not recorded
-    deleted = await _delete_entries(client, channel_id, selected)
-    _drop_entries(channel_id, {e["ts"] for e in selected})
+    deleted, droppable = await _delete_entries(client, channel_id, selected)
+    if droppable:
+        _drop_entries(channel_id, droppable)
     from .messaging_pipeline import turn_threads
 
     turn_threads.clear_channel(channel_id)
@@ -592,9 +783,9 @@ async def delete_file(
     client: SlackClient, channel_id: str, file_id: str, ts: str
 ) -> None:
     """Remove an uploaded file (and its Remove-button message at *ts*)."""
-    await _delete_entries(client, channel_id, [{"ts": ts, "file": file_id}])
-    if ts:
-        _drop_entries(channel_id, {ts})
+    _, droppable = await _delete_entries(client, channel_id, [{"ts": ts, "file": file_id}])
+    if droppable:
+        _drop_entries(channel_id, droppable)
 
 
 # ---------------------------------------------------------------------------
@@ -631,8 +822,10 @@ async def sweep(client: SlackClient) -> int:
             if not _ts_age_ok(e["ts"], cutoff)  # older than cutoff
         ]
         if stale:
-            total += await _delete_entries(client, channel_id, stale)
-            _drop_entries(channel_id, {e["ts"] for e in stale})
+            n_del, droppable = await _delete_entries(client, channel_id, stale)
+            total += n_del
+            if droppable:
+                _drop_entries(channel_id, droppable)
     return total
 
 
@@ -798,13 +991,102 @@ def _action_value(body: dict[str, Any], action_id: str) -> str:
     return ""
 
 
+def get_purge_job(channel_id: str) -> PurgeJob | None:
+    """Return the active in-flight PurgeJob for *channel_id*, if any."""
+    return _active_jobs.get(channel_id)
+
+
+def cancel_purge_job(channel_id: str) -> PurgeJob | None:
+    """Request cancellation of the active PurgeJob in *channel_id*."""
+    job = _active_jobs.get(channel_id)
+    if job is None:
+        return None
+    job.cancel_event.set()
+    return job
+
+
+async def start_purge_job(
+    client: SlackClient,
+    channel_id: str,
+    user_id: str,
+    *,
+    count: int | None = None,
+    since_seconds: float | None = None,
+    before_seconds: float | None = None,
+    description: str = "all",
+    fast_wait: float | None = None,
+) -> tuple[PurgeJob, bool]:
+    """Start a background purge job for *channel_id* (at most one per channel).
+
+    Returns ``(job, started)``. ``started=False`` means a purge is already
+    running in *channel_id* and *job* is that existing job. If the new job
+    finishes within *fast_wait* seconds, ``job.status`` is already ``"done"``.
+    """
+    existing = _active_jobs.get(channel_id)
+    if existing is not None and existing.status == "running":
+        return existing, False
+
+    job = PurgeJob(channel_id=channel_id, user_id=user_id, description=description)
+    _active_jobs[channel_id] = job
+    notify_on_finish = False
+
+    async def _runner() -> None:
+        try:
+            await purge(
+                client,
+                channel_id,
+                count=count,
+                since_seconds=since_seconds,
+                before_seconds=before_seconds,
+                job=job,
+            )
+            job.status = "cancelled" if job.is_cancelled else "done"
+        finally:
+            if _active_jobs.get(channel_id) is job:
+                _active_jobs.pop(channel_id, None)
+            if notify_on_finish:
+                await _post_job_finished(client, job)
+
+    task = asyncio.create_task(_runner(), name=f"ccslack-purge-{channel_id}")
+    task.add_done_callback(task_done_callback)
+    job.task = task
+    wait = _FAST_PURGE_WAIT if fast_wait is None else fast_wait
+    if wait > 0:
+        done, _ = await asyncio.wait({task}, timeout=wait)
+        if done:
+            return job, True
+    notify_on_finish = True
+    return job, True
+
+
+async def _post_job_finished(client: SlackClient, job: PurgeJob) -> None:
+    failed_note = f" ({job.failed} failed)" if job.failed else ""
+    if job.status == "cancelled":
+        text = (
+            f":octagonal_sign: Purge ({job.description}) cancelled after "
+            f"{job.deleted} message(s){failed_note}."
+        )
+    else:
+        text = (
+            f":wastebasket: Background purge ({job.description}) finished: "
+            f"purged {job.deleted} message(s){failed_note}."
+        )
+    with contextlib.suppress(SlackApiError):
+        await client.chat_postEphemeral(
+            channel=job.channel_id, user=job.user_id, text=text
+        )
+
+
 __all__ = [
+    "PurgeJob",
     "bump_round",
+    "cancel_purge_job",
     "current_round",
     "delete_file",
     "file_id_from_upload",
     "forget_channel",
     "get_autopurge",
+    "get_purge_job",
     "post_file_close_button",
     "post_response_button",
     "purge",
@@ -814,5 +1096,6 @@ __all__ = [
     "register",
     "reset_for_testing",
     "set_autopurge",
+    "start_purge_job",
     "sweep",
 ]

@@ -2278,60 +2278,107 @@ async def _handle_purge(
         return
 
     from . import purge as purge_mod
+    from .debug import format_duration
 
-    count: int | None = None
-    since_seconds: float | None = None
-    before_seconds: float | None = None
-    if not args or args[0].lower() == "all":
-        pass
-    elif args[0].lower() == "since":
-        since_seconds = _parse_duration(args[1]) if len(args) > 1 else None
-        if since_seconds is None:
-            await _post_ephemeral(
-                client.chat_postEphemeral,
-                channel=channel_id,
-                user=user_id,
-                text=f"ccslack: usage `{config.slash_command} purge since <30m|2h|1d>`.",
+    if args and args[0].lower() == "status":
+        job = purge_mod.get_purge_job(channel_id)
+        if job is None:
+            msg = "ccslack: no active purge running in this channel."
+        else:
+            import time as _time
+
+            elapsed = format_duration(_time.monotonic() - job.started_at)
+            failed_part = f", {job.failed} failed" if job.failed else ""
+            msg = (
+                f":wastebasket: Purge (`{job.description}`) running for {elapsed}: "
+                f"{job.deleted} deleted{failed_part}."
             )
-            return
-    elif args[0].lower() == "before":
-        before_seconds = _parse_duration(args[1]) if len(args) > 1 else None
-        if before_seconds is None:
-            await _post_ephemeral(
-                client.chat_postEphemeral,
-                channel=channel_id,
-                user=user_id,
-                text=(
-                    f"ccslack: usage `{config.slash_command} purge before <30m|2h|1d>`."
-                ),
+        await _post_ephemeral(
+            client.chat_postEphemeral, channel=channel_id, user=user_id, text=msg
+        )
+        return
+
+    if args and args[0].lower() == "cancel":
+        job = purge_mod.cancel_purge_job(channel_id)
+        if job is None:
+            msg = "ccslack: no active purge running in this channel."
+        else:
+            msg = (
+                f":octagonal_sign: Cancelling purge (`{job.description}`); "
+                f"{job.deleted} message(s) deleted so far."
             )
-            return
-    elif args[0].isdigit():
-        count = int(args[0])
-    else:
+        await _post_ephemeral(
+            client.chat_postEphemeral, channel=channel_id, user=user_id, text=msg
+        )
+        return
+
+    parsed = _parse_purge_args(args)
+    if isinstance(parsed, str):
+        await _post_ephemeral(
+            client.chat_postEphemeral, channel=channel_id, user=user_id, text=parsed
+        )
+        return
+    count, since_seconds, before_seconds, description = parsed
+    job, started = await purge_mod.start_purge_job(
+        client,
+        channel_id,
+        user_id,
+        count=count,
+        since_seconds=since_seconds,
+        before_seconds=before_seconds,
+        description=description,
+    )
+    if not started:
         await _post_ephemeral(
             client.chat_postEphemeral,
             channel=channel_id,
             user=user_id,
             text=(
-                f"ccslack: usage `{config.slash_command} purge "
-                "[N | all | since <dur> | before <dur>]`."
+                f"ccslack: a purge (`{job.description}`) is already running in this "
+                f"channel ({job.deleted} deleted so far). Use `{config.slash_command} "
+                f"purge status` or `{config.slash_command} purge cancel`."
             ),
         )
         return
-
-    deleted = await purge_mod.purge(
-        client,
-        channel_id,
-        count=count,
-        since_seconds=since_seconds,
-        before_seconds=before_seconds,
-    )
+    failed_note = f" ({job.failed} failed)" if job.failed else ""
+    if job.status == "running":
+        reply = (
+            f":wastebasket: Purging (`{job.description}`) in background "
+            f"({job.deleted} deleted so far)… Use `{config.slash_command} purge status` "
+            f"or `{config.slash_command} purge cancel`."
+        )
+    elif job.status == "cancelled":
+        reply = (
+            f":octagonal_sign: Purge cancelled after {job.deleted} message(s){failed_note}."
+        )
+    else:
+        reply = f":wastebasket: Purged {job.deleted} message(s){failed_note}."
     await _post_ephemeral(
-        client.chat_postEphemeral,
-        channel=channel_id,
-        user=user_id,
-        text=f":wastebasket: Purged {deleted} message(s).",
+        client.chat_postEphemeral, channel=channel_id, user=user_id, text=reply
+    )
+
+
+def _parse_purge_args(
+    args: list[str],
+) -> tuple[int | None, float | None, float | None, str] | str:
+    if not args or args[0].lower() == "all":
+        return None, None, None, "all"
+    head = args[0].lower()
+    if head == "since":
+        dur = _parse_duration(args[1]) if len(args) > 1 else None
+        if dur is None:
+            return f"ccslack: usage `{config.slash_command} purge since <30m|2h|1d>`."
+        return None, dur, None, f"since {args[1]}"
+    if head == "before":
+        dur = _parse_duration(args[1]) if len(args) > 1 else None
+        if dur is None:
+            return f"ccslack: usage `{config.slash_command} purge before <30m|2h|1d>`."
+        return None, None, dur, f"before {args[1]}"
+    if args[0].isdigit():
+        return int(args[0]), None, None, f"last {args[0]}"
+    return (
+        f"ccslack: usage `{config.slash_command} purge "
+        "[N | all | since <dur> | before <dur> | status | cancel]`."
     )
 
 

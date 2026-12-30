@@ -325,3 +325,77 @@ async def test_purge_before_zero_window_deletes_everything():
     deleted = await purge.purge(client, "C1", before_seconds=0.0)
     assert deleted == 1  # everything is older than "now"
     assert "C1" not in purge._ledger  # channel key popped when empty
+
+
+@pytest.mark.asyncio
+async def test_purge_keeps_failed_entries_and_counts_only_confirmed(monkeypatch):
+    from slack_sdk.errors import SlackApiError
+
+    monkeypatch.setattr(purge, "_DELETE_INTERVAL", 0.0)
+    purge.record("C1", "1.0")
+    purge.record("C1", "2.0")
+    purge.record("C1", "3.0")
+    client = FakeSlackClient()
+    client.set_side_effect(
+        "chat_delete",
+        [
+            {"ok": True},
+            SlackApiError("err", {"error": "message_not_found"}),
+            SlackApiError("err", {"error": "cant_delete_message"}),
+        ],
+    )
+
+    deleted = await purge.purge(client, "C1", count=3)
+    assert deleted == 1
+    assert [e["ts"] for e in purge._ledger["C1"]] == ["3.0"]
+
+
+@pytest.mark.asyncio
+async def test_purge_pacer_retries_rate_limit_and_adapts(monkeypatch):
+    from slack_sdk.errors import SlackApiError
+
+    monkeypatch.setattr(purge, "_DELETE_INTERVAL", 0.0)
+    monkeypatch.setattr(purge, "_PACER_TIER3_FLOOR", 0.01)
+    purge.record("C1", "1.0")
+    client = FakeSlackClient()
+    rate_err = SlackApiError("429", {"error": "ratelimited"})
+    client.set_side_effect("chat_delete", [rate_err, {"ok": True}])
+    monkeypatch.setattr(purge, "_retry_after", lambda _exc: 0.01)
+    monkeypatch.setattr(purge._pacer, "note_rate_limit", lambda _r: 0.01)
+
+    deleted = await purge.purge(client, "C1", count=1)
+    assert deleted == 1
+    assert client.call_count("chat_delete") == 2
+
+
+@pytest.mark.asyncio
+async def test_purge_background_status_and_cancel(monkeypatch):
+    import asyncio
+
+    thread_router.bind_channel("C1", "@1")
+    monkeypatch.setattr(purge, "_DELETE_INTERVAL", 0.05)
+    monkeypatch.setattr(purge, "_FAST_PURGE_WAIT", 0.01)
+    for i in range(10):
+        purge.record("C1", f"{i}.0")
+    client = FakeSlackClient()
+
+    await _handle_purge(client, "C1", "U1", ["10"])
+    first_msg = client.last_call("chat_postEphemeral").kwargs["text"]
+    assert "in background" in first_msg
+
+    await _handle_purge(client, "C1", "U1", ["status"])
+    status_msg = client.last_call("chat_postEphemeral").kwargs["text"]
+    assert "running for" in status_msg
+
+    await _handle_purge(client, "C1", "U1", ["10"])
+    dup_msg = client.last_call("chat_postEphemeral").kwargs["text"]
+    assert "already running" in dup_msg
+
+    await _handle_purge(client, "C1", "U1", ["cancel"])
+    cancel_msg = client.last_call("chat_postEphemeral").kwargs["text"]
+    assert "Cancelling purge" in cancel_msg
+
+    job = purge.get_purge_job("C1")
+    if job is not None and job.task is not None:
+        await asyncio.wait_for(job.task, timeout=2.0)
+    assert purge.get_purge_job("C1") is None
