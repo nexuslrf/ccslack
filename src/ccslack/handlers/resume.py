@@ -38,6 +38,7 @@ class _SessionEntry:
     session_id: str
     summary: str
     mtime: float = 0.0
+    transcript_path: str = ""
 
 
 def scan_sessions_for_cwd(cwd: str) -> list[_SessionEntry]:
@@ -133,22 +134,65 @@ def _scan_bare_jsonls(
         )
 
 
-def _label_for(entry: _SessionEntry) -> str:
-    short = entry.summary.strip()[:60].replace("\n", " ")
-    return short or entry.session_id[:12]
+def _worktree_tag(transcript_path: str) -> str:
+    """Extract a short worktree tag from a Claude worktree transcript path, if any."""
+    if not transcript_path:
+        return ""
+    marker = "-.claude-worktrees-"
+    idx = transcript_path.find(marker)
+    if idx == -1:
+        return ""
+    rest = transcript_path[idx + len(marker) :]
+    name = rest.split("/", 1)[0].strip()
+    return f"[wt:{name[:14]}] " if name else ""
+
+
+def format_session_button_label(
+    session_id: str,
+    summary: str,
+    mtime: float = 0.0,
+    *,
+    current_session_id: str = "",
+    transcript_path: str = "",
+    now: float | None = None,
+) -> str:
+    """Format a Slack picker button label (<= 75 chars) with age & badges."""
+    from .debug import format_relative_age
+
+    prefix = "★ " if current_session_id and session_id == current_session_id else ""
+    age = format_relative_age(mtime, now=now)
+    age_part = f"{age} · " if age else ""
+    wt_part = _worktree_tag(transcript_path)
+    body = summary.strip().replace("\n", " ") or session_id[:12]
+    head = f"{prefix}{age_part}{wt_part}"
+    budget = max(12, 75 - len(head))
+    if len(body) > budget:
+        body = body[: budget - 1].rstrip() + "…"
+    return f"{head}{body}"[:75]
+
+
+def _label_for(entry: _SessionEntry, *, current_session_id: str = "") -> str:
+    return format_session_button_label(
+        entry.session_id,
+        entry.summary,
+        entry.mtime,
+        current_session_id=current_session_id,
+        transcript_path=entry.transcript_path,
+    )
 
 
 def _list_resumable_sessions(provider_name: str, cwd: str) -> list[_SessionEntry]:
     """List recent resumable sessions for *provider_name* and *cwd*."""
-    if provider_name == "claude":
-        entries = scan_sessions_for_cwd(cwd)
-        if entries:
-            return entries
     provider = get_provider_for_window("", provider_name=provider_name)
     candidates = provider.list_sessions_for_cwd(cwd, _MAX_SESSIONS)
-    return [
-        _SessionEntry(c.session_id, c.summary, c.mtime) for c in candidates[:_MAX_SESSIONS]
-    ]
+    if candidates:
+        return [
+            _SessionEntry(c.session_id, c.summary, c.mtime, c.transcript_path)
+            for c in candidates[:_MAX_SESSIONS]
+        ]
+    if provider_name == "claude":
+        return scan_sessions_for_cwd(cwd)
+    return []
 
 
 async def handle_resume(
@@ -197,6 +241,7 @@ async def handle_resume(
         )
         return
 
+    current_sid = (view.session_id if view else "") or ""
     elements: list[dict[str, Any]] = []
     for entry in sessions:
         elements.append(
@@ -205,7 +250,7 @@ async def handle_resume(
                 "action_id": f"ccslack_resume_pick:{entry.session_id}",
                 "text": {
                     "type": "plain_text",
-                    "text": _label_for(entry)[:75],
+                    "text": _label_for(entry, current_session_id=current_sid)[:75],
                 },
                 "value": window_id,
             }

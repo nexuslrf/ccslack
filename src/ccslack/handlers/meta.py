@@ -248,6 +248,8 @@ def register(app: AsyncApp) -> None:
             "thread",
             "relaunch",
             "attach",
+            "debug",
+            "doctor",
             "echo",
             "manual",
             "run",
@@ -440,6 +442,12 @@ def register(app: AsyncApp) -> None:
             await _handle_attach(client, channel_id, user_id, args)
             return
 
+        if sub in ("debug", "doctor"):
+            from .debug import handle_debug
+
+            await handle_debug(client, channel_id, user_id)
+            return
+
         if sub == "relaunch":
             await _handle_relaunch(client, channel_id, user_id, args)
             return
@@ -486,10 +494,12 @@ def _help_text() -> str:
         f"• `{slash} sessions` — interactive dashboard with per-session kill.\n"
         f"• `{slash} fleet` — multi-host: per-host connection + session status.\n"
         f"• `{slash} history [N]` — last N transcript messages in this channel.\n"
-        f"• `{slash} resume` — pick a past Claude session in this channel's cwd.\n"
+        f"• `{slash} resume [session-id]` — pick or resume a past session in this channel's cwd.\n"
         f"• `{slash} attach [list]` — bind this channel to a running agent "
         "session: auto-detect, or `list` to pick from recent sessions when "
         "several share the directory.\n"
+        f"• `{slash} debug` (alias `doctor`) — inspect live binding, PID, "
+        "session map, transcript lag, and warnings for this channel.\n"
         f"• `{slash} upgrade` — git pull + uv sync + restart, local and "
         "every fleet worker (meta only).\n"
         f"• `{slash} restore [continue|resume|fresh]` — respawn a dead session "
@@ -1782,9 +1792,19 @@ async def _post_attach_picker(
         )
         return
 
+    from .resume import format_session_button_label
+
+    view = session_manager.view_window(window_id)
+    current_sid = (view.session_id if view else "") or ""
     elements: list[dict[str, Any]] = []
     for cand in candidates:
-        label = cand.summary.strip().replace("\n", " ")[:70] or cand.session_id[:12]
+        label = format_session_button_label(
+            cand.session_id,
+            cand.summary,
+            cand.mtime,
+            current_session_id=current_sid,
+            transcript_path=cand.transcript_path,
+        )
         elements.append(
             {
                 "type": "button",
