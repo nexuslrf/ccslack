@@ -59,6 +59,8 @@ _BACKOFF_MIN = 2.0
 _BACKOFF_MAX = 30.0
 # Rediscovery age cap: find sessions idle up to 24 h, but not ancient ones.
 _HOOKLESS_REDISCOVERY_MAX_AGE = 86400.0
+# Boot grace window for freshly spawned windows with a pre-assigned session_id.
+_PREASSIGNED_BOOT_GRACE_SECS = 30.0
 # How long the session-switch flag stays active before auto-clearing
 # (user cancelled the picker or the switch failed). Bounds the window's
 # anti-hijack vulnerability.
@@ -418,6 +420,19 @@ class SessionMonitor:
                     ),
                     False,
                 )
+
+        # Freshly spawned window with a pre-assigned session_id (e.g. Claude/Pi
+        # --session-id <uuid>): do not fall back to heuristic cwd+mtime guessing
+        # while the CLI is still booting and creating its transcript file.
+        if (
+            state
+            and state.session_id
+            and not is_mapped
+            and not switch_from
+            and created_at > 0
+            and (time.time() - created_at) < _PREASSIGNED_BOOT_GRACE_SECS
+        ):
+            return None, False
 
         event = await asyncio.to_thread(
             provider.discover_transcript,

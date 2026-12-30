@@ -1252,6 +1252,7 @@ class TmuxManager:
         start_agent: bool = True,
         agent_args: str = "",
         launch_command: str | None = None,
+        channel_id: str | None = None,
     ) -> tuple[bool, str, str, str]:
         """Create a new tmux window and optionally start an agent CLI.
 
@@ -1314,6 +1315,11 @@ class TmuxManager:
                         f"export CCSLACK_DIR={shlex.quote(str(config.config_dir))}",
                         enter=True,
                     )
+                    if channel_id:
+                        pane.send_keys(
+                            f"export CCSLACK_CHANNEL_ID={shlex.quote(channel_id)}",
+                            enter=True,
+                        )
                     # Disable interactive editors — Telegram users can't see
                     # tmux popups or terminal overlays opened by plugins
                     pane.send_keys(

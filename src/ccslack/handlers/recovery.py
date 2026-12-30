@@ -361,7 +361,13 @@ async def restore_in_channel(
     provider = provider or config.provider_name
     name = window_name or _slug_from_cwd(cwd)
 
-    extra_args = _build_launch_args_for(provider, session_id, mode)
+    from ..providers import prepare_fresh_launch
+
+    pre_session_id = ""
+    if mode == "fresh":
+        pre_session_id, extra_args = prepare_fresh_launch(provider)
+    else:
+        extra_args = _build_launch_args_for(provider, session_id, mode)
     launch_command = None if provider == "shell" else resolve_launch_command(provider)
     success, message, new_window_name, new_window_id = await tmux_manager.create_window(
         work_dir=cwd,
@@ -369,6 +375,7 @@ async def restore_in_channel(
         start_agent=launch_command is not None,
         agent_args=extra_args,
         launch_command=launch_command,
+        channel_id=channel_id,
     )
     if not success or not new_window_id:
         logger.warning(
@@ -401,7 +408,10 @@ async def restore_in_channel(
     # regular terminal in the same cwd.
     import time as _time
 
-    window_store.window_states[new_window_id].created_at = _time.time()
+    ws = window_store.window_states[new_window_id]
+    ws.created_at = _time.time()
+    if pre_session_id:
+        ws.session_id = pre_session_id
 
     await _preregister_restored_session(new_window_id, provider, cwd, session_id, mode)
 

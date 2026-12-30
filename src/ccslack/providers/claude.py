@@ -8,6 +8,7 @@ that translates between the provider protocol and existing module APIs.
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, cast
@@ -287,6 +288,11 @@ class ClaudeProvider:
     @property
     def capabilities(self) -> ProviderCapabilities:
         return self._CAPS
+
+    def make_fresh_launch(self) -> tuple[str, str]:
+        """Pre-generate a deterministic session UUID for fresh Claude launches."""
+        sid = str(uuid.uuid4())
+        return sid, f"--session-id {sid}"
 
     def make_launch_args(
         self,

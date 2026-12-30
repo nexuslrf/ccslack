@@ -373,3 +373,106 @@ async def test_missing_session_map_repairs_via_resolve_before_heuristic(monkeypa
     await SessionMonitor()._discover_hookless_sessions([window])
     assert written == [("@21", "exact-remembered-sid")]
     assert heuristic_called == []
+
+
+def test_prepare_fresh_launch_preassigns_uuid_for_claude_and_pi():
+    from ccslack.providers import prepare_fresh_launch
+    from ccslack.providers.base import UUID_RE
+
+    for name in ("claude", "pi"):
+        sid, args = prepare_fresh_launch(name)
+        assert UUID_RE.match(sid)
+        assert args == f"--session-id {sid}"
+    for name in ("codex", "cursor", "shell"):
+        assert prepare_fresh_launch(name) == ("", "")
+
+
+@pytest.mark.asyncio
+async def test_restore_fresh_passes_preassigned_session_id_and_channel_id(
+    tmp_path, monkeypatch
+):
+    from ccslack.handlers.recovery import restore_in_channel
+    from ccslack.providers.base import UUID_RE
+
+    captured = {}
+
+    async def _fake_create_window(**kwargs):
+        captured.update(kwargs)
+        return True, "ok", "proj", "@77"
+
+    async def _fake_status(*_a, **_k):
+        return "status.ts"
+
+    monkeypatch.setattr(
+        "ccslack.handlers.recovery.tmux_manager.create_window", _fake_create_window
+    )
+    monkeypatch.setattr("ccslack.handlers.status.ensure_status_message", _fake_status)
+    client = FakeSlackClient()
+    wid = await restore_in_channel(
+        client,
+        "C77",
+        provider="pi",
+        cwd=str(tmp_path),
+        session_id="",
+        mode="fresh",
+        announce=False,
+    )
+    assert wid == "@77"
+    assert captured["channel_id"] == "C77"
+    assert captured["agent_args"].startswith("--session-id ")
+    pre_sid = captured["agent_args"].split(" ", 1)[1]
+    assert UUID_RE.match(pre_sid)
+    assert window_store.get_window_state("@77").session_id == pre_sid
+
+
+@pytest.mark.asyncio
+async def test_preassigned_fresh_window_skips_heuristic_fallback_during_boot(
+    monkeypatch,
+):
+    import time
+
+    import ccslack.session_monitor as monitor_mod
+
+    heuristic_called = []
+
+    class _Provider:
+        capabilities = SimpleNamespace(supports_hookless_discovery=True, name="pi")
+
+        def discover_session_for_pane(self, cwd, tty):
+            return None
+
+        def resolve_session_transcript(self, session_id, cwd):
+            return None
+
+        def discover_transcript(self, cwd, window_key, **kwargs):
+            heuristic_called.append(True)
+            return SessionStartEvent(
+                session_id="sibling-session",
+                cwd=cwd,
+                transcript_path="/tmp/sibling.jsonl",
+                window_key=window_key,
+            )
+
+    written = []
+    monkeypatch.setattr(
+        monitor_mod, "get_provider_for_window", lambda *_a, **_k: _Provider()
+    )
+    monkeypatch.setattr(
+        "ccslack.session_map.session_map_sync.get_session_map_window_ids",
+        lambda: set(),
+    )
+    monkeypatch.setattr(
+        "ccslack.session_map.session_map_sync.write_hookless_session_map",
+        lambda wid, sid, *_a: written.append((wid, sid)),
+    )
+
+    thread_router.bind_channel("C88", "@88", window_name="proj")
+    state = window_store.get_window_state("@88")
+    state.provider_name = "pi"
+    state.session_id = "01234567-89ab-cdef-0123-456789abcdef"
+    state.created_at = time.time()
+
+    window = SimpleNamespace(window_id="@88", cwd="/proj", pane_tty="/dev/pts/18")
+    await SessionMonitor()._discover_hookless_sessions([window])
+    assert written == []
+    assert heuristic_called == []

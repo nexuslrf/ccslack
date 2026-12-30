@@ -721,11 +721,15 @@ async def _handle_new(
             created_worktree_branch = branch
 
     # Spawn tmux window first — fail fast if tmux isn't reachable.
+    from ..providers import prepare_fresh_launch
+
+    pre_session_id, fresh_args = prepare_fresh_launch(provider)
     launch_command = None if provider == "shell" else resolve_launch_command(provider)
     success, message, window_name, window_id = await tmux_manager.create_window(
         work_dir=str(spawn_dir),
         window_name=_sanitize_channel_name(spawn_dir.name),
         start_agent=launch_command is not None,
+        agent_args=fresh_args,
         launch_command=launch_command,
     )
     if not success or not window_id:
@@ -806,7 +810,10 @@ async def _handle_new(
     # regular terminal in the same cwd.
     import time as _time
 
-    window_store.window_states[window_id].created_at = _time.time()
+    ws = window_store.window_states[window_id]
+    ws.created_at = _time.time()
+    if pre_session_id:
+        ws.session_id = pre_session_id
 
     # Inject the ``⌘N⌘`` prompt marker for shell sessions so the passive
     # shell-output monitor can detect command boundaries and exit codes.

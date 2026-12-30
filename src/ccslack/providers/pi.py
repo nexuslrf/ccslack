@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import shlex
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -268,6 +269,11 @@ class PiProvider(JsonlProvider):
     _BUILTINS = _PI_TELEGRAM_BUILTINS
 
     # ── Launch ───────────────────────────────────────────────────────────
+
+    def make_fresh_launch(self) -> tuple[str, str]:
+        """Pre-generate a deterministic session UUID for fresh Pi launches."""
+        sid = str(uuid.uuid4())
+        return sid, f"--session-id {sid}"
 
     def make_launch_args(
         self,

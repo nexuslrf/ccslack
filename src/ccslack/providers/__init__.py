@@ -308,6 +308,28 @@ def resolve_capabilities(provider_name: str | None = None) -> ProviderCapabiliti
         return registry.get("claude").capabilities
 
 
+def prepare_fresh_launch(provider_name: str) -> tuple[str, str]:
+    """Return ``(preassigned_session_id, cli_args)`` for a fresh session launch.
+
+    Providers supporting deterministic offline IDs (Claude, Pi) return a fresh
+    UUID and ``--session-id <uuid>`` so the session is known before boot; others
+    return ``("", "")``.
+    """
+    if not provider_name or provider_name == "shell":
+        return "", ""
+    _ensure_registered()
+    try:
+        provider = registry.get(provider_name)
+    except UnknownProviderError:
+        return "", ""
+    factory = getattr(provider, "make_fresh_launch", None)
+    if callable(factory):
+        res = factory()
+        if isinstance(res, tuple) and len(res) == 2:  # noqa: PLR2004
+            return str(res[0]), str(res[1])
+    return "", ""
+
+
 __all__ = [
     "EXPANDABLE_QUOTE_END",
     "EXPANDABLE_QUOTE_START",
@@ -325,6 +347,7 @@ __all__ = [
     "detect_provider_from_runtime",
     "get_provider",
     "get_provider_for_window",
+    "prepare_fresh_launch",
     "registry",
     "resolve_capabilities",
     "resolve_launch_command",
